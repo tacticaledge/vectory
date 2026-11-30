@@ -27,7 +27,11 @@ from components.vectory_benchmark import (
     score_submission,
     task_reliability_rows,
 )
-from components.vectory_benchmark.reports import checkpoint_rows, claim_evidence_rows
+from components.vectory_benchmark.reports import (
+    TRAJECTORY_FACT_KEYS,
+    checkpoint_rows,
+    claim_evidence_rows,
+)
 from components.vectory_benchmark.trace_parser import load_submission_payload
 
 
@@ -59,6 +63,8 @@ def _score_rows(scores):
         }
         for name, dimension in score.dimensions.items():
             row[name] = dimension.score
+        for key in TRAJECTORY_FACT_KEYS:
+            row[key] = score.facts.get(key)
         rows.append(row)
     return pd.DataFrame(rows)
 
