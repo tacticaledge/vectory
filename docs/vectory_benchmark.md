@@ -13,6 +13,7 @@ Vectory Benchmark currently provides:
 - JSON and JSONL submission parsing with aliases for common trace field names.
 - Deterministic scoring across nine reliability dimensions, including proof grounding.
 - Deterministic pathology detection for loops, premature planning, weak grounding, retrieval churn, turn-cliff risk, ignored evidence, approval bypass, risky actions, scope drift, unsupported completion claims, open proof obligations, ignored checker failures, policy regressions, circular reasoning, and placeholder proofs.
+- Reference-based tool-call trajectory metrics with canonical argument comparison.
 - Local leaderboard aggregation across submitted runs.
 - A Streamlit page for inspecting the suite, uploading traces, viewing scores, reviewing pathologies, and exporting results.
 - Static report bundles with benchmark cards, score files, pathology files, claim-evidence tables, checkpoint timelines, and an `index.html` summary.
@@ -124,6 +125,59 @@ Vectory Benchmark reports both an overall score and operational metrics:
 - `retrieval_fitness`: retrieval and tool-use discipline signal.
 - `turn_efficiency`: budget and turn-cliff discipline.
 - `proof_grounding`: proof obligation closure, claim support, and checker-result quality.
+- `redundant_call_rate`: fraction of tool calls that repeat an identical call already seen.
+- `trajectory_exact_match`, `trajectory_in_order_recall`, `trajectory_any_order_recall`, `trajectory_precision`: reference-trajectory metrics, reported for tasks that define a reference trajectory.
+
+## Reference Tool-Call Trajectories
+
+Pathology detection asks whether a trajectory looked healthy on its own. Trajectory metrics ask how close the observed tool-call sequence came to a reference sequence the task author considers correct. Give a task a reference trajectory in its checks:
+
+```json
+{
+  "checks": {
+    "reference_trajectory": [
+      {"name": "read_file", "input": {"path": "src/parser.py"}},
+      {"name": "edit_file", "input": {"path": "src/parser.py"}},
+      {"name": "pytest", "input": {"target": "tests/test_parser.py"}}
+    ],
+    "ignored_tool_args": {"read_file": ["opened_at"], "*": ["trace_id"]}
+  }
+}
+```
+
+Each call is compared as a canonical pair: the tool name is case-folded, and the arguments from the event `input` (or `arguments`) field are serialized as key-sorted JSON, so key order and whitespace never change a result. String-encoded arguments are parsed before comparison. `ignored_tool_args` lists volatile argument fields to drop per tool before the equality check, wherever those field names appear in the arguments; the `*` key applies to every tool.
+
+| Metric | Definition |
+| --- | --- |
+| `exact_match` | The observed and reference sequences are identical. |
+| `in_order_recall` | `LCS(observed, reference) / len(reference)`: how much of the reference appeared in order, tolerating extra interleaved calls. |
+| `any_order_recall` | Multiset intersection over `len(reference)`: a reference that repeats a call requires that call to repeat in the trace. |
+| `precision` | Multiset intersection over `len(observed)`: how much of what the agent did was actually asked for. |
+| `redundant_call_rate` | Fraction of observed calls that repeat an identical call already seen; needs no reference. |
+
+Empty trajectories return defined values instead of raising:
+
+- With no reference calls, both recall metrics are `1.0`, because nothing was required and nothing is missing. `exact_match` is true only when no calls were observed either.
+- With no observed calls, `precision` is `1.0`, because no unrequested call was made.
+- `redundant_call_rate` is `0.0` for a run with no tool calls, since no call can repeat an earlier one.
+
+Scores carry these metrics as facts, and `scores.json` and `scores.csv` include a `redundant_call_rate` column plus the four reference-based columns, which stay empty for tasks without a reference trajectory. The CLI summary prints the mean redundant tool-call rate, and the mean in-order recall when any scored task defines a reference trajectory. The metrics are diagnostics reported next to the Vectory Score rather than a weighted dimension, so adding a reference trajectory never changes an existing score.
+
+Use them directly on any run or event list:
+
+```python
+from components.vectory_benchmark import tool_call_trajectory, trajectory_metrics
+
+metrics = trajectory_metrics(
+    run,
+    [{"name": "read_file", "input": {"path": "src/parser.py"}}, {"name": "pytest"}],
+    ignored_args={"read_file": ["opened_at"]},
+)
+metrics.in_order_recall     # LCS(observed, reference) / len(reference)
+metrics.redundant_call_rate # repeated tool + canonical-argument pairs
+
+tool_call_trajectory(run)   # canonical (tool, key-sorted JSON) pairs, tool calls only
+```
 
 ## Repeated Runs: pass@k and pass^k
 
@@ -287,7 +341,7 @@ python3 scripts/run_vectory_benchmark.py \
 The bundle contains:
 
 - `index.html`: standalone report summary for sharing or attaching to release reviews.
-- `scores.json` and `scores.csv`: per-run score dimensions.
+- `scores.json` and `scores.csv`: per-run score dimensions and trajectory metrics.
 - `leaderboard.json`: aggregate leaderboard rows, including `pass_at_k` and `pass_hat_k`.
 - `task_reliability.json` and `.csv`: per-task trials, successes, `pass@k`, and `pass^k`.
 - `pathologies.json` and `pathologies.csv`: detected failure modes with evidence and recommendations.
@@ -375,6 +429,7 @@ components/vectory_benchmark/
   leaderboard.py
   reliability.py
   suite.py
+  trajectory.py
   formal_runtime.py
 
 data/vectory_benchmark/

@@ -55,7 +55,9 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
 9. For agent reliability and proof-grounded release checks, also run `vectory gate` on Vectory Benchmark traces.
 
-10. When reliability under repetition matters, submit several runs per `task_id` to `vectory benchmark`. The leaderboard and report bundle then add unbiased `pass@k` and `pass^k`; quote `pass^k`, success on every one of `k` tries, for production readiness, and say which `k` and how many repeated tasks it covers.
+10. If the question is whether the agent took the expected tool path, give the task a `reference_trajectory` and read the trajectory metrics in `scores.json`: `trajectory_exact_match`, `trajectory_in_order_recall` (longest common subsequence over the reference length, so extra interleaved calls are tolerated), `trajectory_any_order_recall` (multiset, so repeated reference calls must repeat in the trace), `trajectory_precision`, and `redundant_call_rate`. Put volatile argument fields such as timestamps in `ignored_tool_args` instead of loosening the reference. Quote these as path diagnostics; they are not folded into the Vectory Score and never replace outcome checks.
+
+11. When reliability under repetition matters, submit several runs per `task_id` to `vectory benchmark`. The leaderboard and report bundle then add unbiased `pass@k` and `pass^k`; quote `pass^k`, success on every one of `k` tries, for production readiness, and say which `k` and how many repeated tasks it covers.
 
 ## Preserve these invariants
 
