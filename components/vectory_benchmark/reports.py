@@ -29,6 +29,17 @@ SEVERITY_ORDER = {
 }
 
 
+# Trajectory diagnostics exported with every run row. Reference-based columns stay
+# empty for tasks without a reference trajectory so the CSV header is stable.
+TRAJECTORY_FACT_KEYS = (
+    "redundant_call_rate",
+    "trajectory_exact_match",
+    "trajectory_in_order_recall",
+    "trajectory_any_order_recall",
+    "trajectory_precision",
+)
+
+
 @dataclass(frozen=True)
 class GateResult:
     """Outcome of a release gate evaluation."""
@@ -59,6 +70,8 @@ def score_rows(scores: list[RunScore]) -> list[dict[str, Any]]:
         }
         for name, dimension in score.dimensions.items():
             row[name] = round(dimension.score, 4)
+        for key in TRAJECTORY_FACT_KEYS:
+            row[key] = score.facts.get(key)
         rows.append(row)
     return rows
 

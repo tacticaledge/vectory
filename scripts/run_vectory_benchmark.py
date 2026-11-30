@@ -67,6 +67,25 @@ def _print_summary(scores, leaderboard) -> None:
         )
         print(f"Pass^{k}: {reliability['pass_hat_k']:.1%} (passes every one of {k} tries)")
 
+    redundant_rates = [
+        score.facts["redundant_call_rate"]
+        for score in scores
+        if "redundant_call_rate" in score.facts
+    ]
+    if redundant_rates:
+        print(f"Redundant tool-call rate: {sum(redundant_rates) / len(redundant_rates):.1%}")
+
+    in_order_recalls = [
+        score.facts["trajectory_in_order_recall"]
+        for score in scores
+        if "trajectory_in_order_recall" in score.facts
+    ]
+    if in_order_recalls:
+        print(
+            f"Trajectory in-order recall: {sum(in_order_recalls) / len(in_order_recalls):.1%} "
+            f"({len(in_order_recalls)} run(s) with a reference trajectory)"
+        )
+
     if not leaderboard.empty:
         top = leaderboard.iloc[0]
         print(f"Top agent: {top['agent']} / {top['model']} ({top['vectory_score']:.3f})")

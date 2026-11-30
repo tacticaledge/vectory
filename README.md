@@ -266,6 +266,7 @@ Choose your evaluation method:
 - Upload agent run traces as JSON or JSONL
 - Score submitted runs against a built-in agent reliability manifest
 - Review pathologies such as premature planning, retrieval thrashing, ignored evidence, approval bypass, open proof obligations, failed checkers, and placeholder proofs
+- Compare the observed tool-call trajectory against a task's reference trajectory with exact-match, in-order recall, any-order recall, precision, and redundant-call rate
 - Test policy proof traces where final claims must connect to policy rules, source references, proof obligations, and checker results
 - Export run scores, leaderboard summaries, benchmark cards, claim-evidence tables, checkpoint timelines, and static HTML report bundles
 - Use CI gates to block releases when scores fall below threshold or critical pathologies appear
@@ -310,6 +311,21 @@ vectory benchmark data/vectory_benchmark/example_policy_proof_submission.json \
 ```
 
 The report bundle includes `index.html`, `scores.json`, `leaderboard.json`, `task_reliability.json`, `pathologies.json`, `claim_evidence_table.json`, `checkpoints.json`, and `benchmark_card.json`.
+
+Give a task a reference tool-call trajectory to score how closely the trace followed it. Every scored run reports `redundant_call_rate`, and tasks with a `reference_trajectory` also report `trajectory_exact_match`, `trajectory_in_order_recall` (LCS over the reference length), `trajectory_any_order_recall` (multiset), and `trajectory_precision` in `scores.json` and `scores.csv`:
+
+```python
+from components.vectory_benchmark import trajectory_metrics
+
+metrics = trajectory_metrics(
+    run,
+    [{"name": "read_file", "input": {"path": "src/parser.py"}}, {"name": "pytest"}],
+    ignored_args={"read_file": ["opened_at"]},
+)
+metrics.in_order_recall, metrics.redundant_call_rate
+```
+
+Arguments are compared as key-sorted JSON, so key order and whitespace never change a result, and the per-tool ignore list drops volatile fields such as timestamps. See [docs/vectory_benchmark.md](docs/vectory_benchmark.md) for the definitions and the empty-trajectory convention.
 
 Submit several runs of the same `task_id` to get reliability metrics. The leaderboard, the app, and the report bundle then add the unbiased `pass@k` (at least one success in `k` tries) and `pass^k` (success on every one of `k` tries) estimators per task and overall, alongside the existing `pass_at_1` and `robust_pass_at_5` columns. See [docs/vectory_benchmark.md](docs/vectory_benchmark.md) for the formulas and how `k` is chosen.
 
