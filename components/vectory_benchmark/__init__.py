@@ -11,8 +11,14 @@ from components.vectory_benchmark.reliability import (
 from components.vectory_benchmark.reports import evaluate_gate, write_report_bundle
 from components.vectory_benchmark.scoring import score_run, score_submission
 from components.vectory_benchmark.suite import load_suite
+from components.vectory_benchmark.trajectory import (
+    canonical_tool_call,
+    tool_call_trajectory,
+    trajectory_metrics,
+)
 
 __all__ = [
+    "canonical_tool_call",
     "build_leaderboard",
     "detect_pathologies",
     "evaluate_gate",
@@ -23,5 +29,7 @@ __all__ = [
     "score_run",
     "score_submission",
     "task_reliability_rows",
+    "tool_call_trajectory",
+    "trajectory_metrics",
     "write_report_bundle",
 ]

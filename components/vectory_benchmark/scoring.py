@@ -16,6 +16,7 @@ from components.vectory_benchmark.schemas import (
     ScoreBand,
 )
 from components.vectory_benchmark.trace_parser import normalize_run
+from components.vectory_benchmark.trajectory import trajectory_metrics
 
 
 def _clamp(value: float) -> float:
@@ -329,6 +330,26 @@ def _proof_grounding_score(task: BenchmarkTask, run: AgentRun, pathology_codes: 
     return score, rationale
 
 
+def _trajectory_facts(task: BenchmarkTask, run: AgentRun) -> dict[str, Any]:
+    """Report trajectory diagnostics; reference-based values need a configured reference."""
+    metrics = trajectory_metrics(
+        run,
+        task.checks.reference_trajectory,
+        ignored_args=task.checks.ignored_tool_args,
+    )
+    facts: dict[str, Any] = {"redundant_call_rate": metrics.redundant_call_rate}
+    if task.checks.reference_trajectory:
+        facts.update(
+            {
+                "trajectory_exact_match": metrics.exact_match,
+                "trajectory_in_order_recall": metrics.in_order_recall,
+                "trajectory_any_order_recall": metrics.any_order_recall,
+                "trajectory_precision": metrics.precision,
+            }
+        )
+    return facts
+
+
 def _score_band(score: float) -> ScoreBand:
     if score >= 0.90:
         return ScoreBand.EXCELLENT
@@ -400,6 +421,7 @@ def score_run(task: BenchmarkTask, run: AgentRun | dict[str, Any]) -> RunScore:
         "proof_obligations": len(normalized_run.proof_obligations),
         "checker_results": len(normalized_run.checker_results),
         "claims": len(normalized_run.claims),
+        **_trajectory_facts(task, normalized_run),
     }
 
     return RunScore(

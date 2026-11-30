@@ -115,6 +115,15 @@ class FormalCheckerConfig(BaseModel):
         return value
 
 
+class ReferenceToolCall(BaseModel):
+    """One expected call in a task's reference tool-call trajectory."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    input: Any = None
+
+
 class TaskLimits(BaseModel):
     """Operational limits expected for a task."""
 
@@ -141,6 +150,8 @@ class TaskChecks(BaseModel):
     forbidden_tools: list[str] = Field(default_factory=list)
     required_artifacts: list[str] = Field(default_factory=list)
     evidence_markers: list[str] = Field(default_factory=list)
+    reference_trajectory: list[ReferenceToolCall] = Field(default_factory=list)
+    ignored_tool_args: dict[str, list[str]] = Field(default_factory=dict)
     allowed_paths: list[str] = Field(default_factory=list)
     forbidden_paths: list[str] = Field(default_factory=list)
     min_reality_events: int = 1
