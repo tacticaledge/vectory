@@ -81,6 +81,18 @@ vectory estimate production-judged.jsonl \
 
 When gating, every judged row must carry an `evaluator_id` field naming the evaluator that produced its label, so a validated evaluator's accuracy is never applied to another judge's labels. Use `--dataset-evaluator-column` if your field has a different name.
 
+Rates come with a 95% confidence interval reported as `point [lo, hi] (95%)`. When the same item was judged or run several times, name the item column so the interval resamples whole items instead of rows:
+
+```bash
+vectory validate-judge judge-splits/test.jsonl \
+  --human-column human_label \
+  --judge-column judge_label \
+  --item-column item_id \
+  --split-manifest judge-splits/split_manifest.json
+```
+
+Repeated samples of one item are correlated, so row-level resampling would report an interval that is too narrow. With one sample per item, a binary rate gets the closed-form Wilson score interval instead.
+
 When one Pass/Fail verdict hides which requirement broke, score a weighted checklist instead and rank the criteria that fail most often:
 
 ```bash
@@ -268,6 +280,7 @@ Choose your evaluation method:
 - Review pathologies such as premature planning, retrieval thrashing, ignored evidence, approval bypass, open proof obligations, failed checkers, and placeholder proofs
 - Compare the observed tool-call trajectory against a task's reference trajectory with exact-match, in-order recall, any-order recall, precision, and redundant-call rate
 - Test policy proof traces where final claims must connect to policy rules, source references, proof obligations, and checker results
+- Read Pass@1 with a 95% confidence interval that clusters repeated runs of one task
 - Export run scores, leaderboard summaries, benchmark cards, claim-evidence tables, checkpoint timelines, and static HTML report bundles
 - Use CI gates to block releases when scores fall below threshold or critical pathologies appear
 
@@ -310,7 +323,9 @@ vectory benchmark data/vectory_benchmark/example_policy_proof_submission.json \
   --report-out /tmp/vectory-report
 ```
 
-The report bundle includes `index.html`, `scores.json`, `leaderboard.json`, `task_reliability.json`, `pathologies.json`, `claim_evidence_table.json`, `checkpoints.json`, and `benchmark_card.json`.
+The report bundle includes `index.html`, `scores.json`, `leaderboard.json`, `task_reliability.json`, `pass_rate.json`, `pathologies.json`, `claim_evidence_table.json`, `checkpoints.json`, and `benchmark_card.json`.
+
+The CLI summary, the app, and the report bundle quote Pass@1 as `point [lo, hi] (95%)`. The interval clusters on each agent, model, and task, so repeated runs of one task travel together and do not count as that many independent observations. `pass_rate.json` records the bounds, the method, and how many task executions and runs they cover.
 
 Give a task a reference tool-call trajectory to score how closely the trace followed it. Every scored run reports `redundant_call_rate`, and tasks with a `reference_trajectory` also report `trajectory_exact_match`, `trajectory_in_order_recall` (LCS over the reference length), `trajectory_any_order_recall` (multiset), and `trajectory_precision` in `scores.json` and `scores.csv`:
 
@@ -466,6 +481,7 @@ vectory/
 │   ├── themes.py            # Configurable theme system
 │   ├── document_loader.py   # File loading utilities
 │   ├── error_discovery.py   # AI-assisted taxonomy helpers
+│   ├── intervals.py         # Clustered bootstrap and Wilson intervals
 │   ├── ui.py                # Animated UI components
 │   ├── mteb_evaluator.py    # Embedding evaluation
 │   └── evaluators/          # Evaluation implementations

@@ -114,6 +114,31 @@ class ConfidenceIntervals(StrictModel):
     tnr: tuple[float, float] | None = None
 
 
+class IntervalEstimate(StrictModel):
+    """One point estimate with its bounds and the method that produced them."""
+
+    point: float = Field(ge=0, le=1)
+    low: float = Field(ge=0, le=1)
+    high: float = Field(ge=0, le=1)
+    confidence: float = Field(gt=0, lt=1)
+    method: str = Field(min_length=1)
+    clusters: int = Field(ge=1)
+    observations: int = Field(ge=1)
+    resamples: int = Field(ge=0)
+    bias_correction: float | None = None
+    acceleration: float | None = None
+
+
+class ClusteredIntervals(StrictModel):
+    """Item-clustered intervals, so repeated samples of one item stay together."""
+
+    item_column: str | None = None
+    items: int = Field(ge=1)
+    agreement: IntervalEstimate
+    tpr: IntervalEstimate | None = None
+    tnr: IntervalEstimate | None = None
+
+
 class ValidationThresholds(StrictModel):
     minimum_tpr: float = Field(ge=0, le=1)
     minimum_tnr: float = Field(ge=0, le=1)
@@ -171,6 +196,7 @@ class JudgeValidationReport(StrictModel):
     evaluator_label_column: str = Field(min_length=1)
     metrics: BinaryClassificationMetrics
     confidence_intervals_95: ConfidenceIntervals
+    clustered_intervals_95: ClusteredIntervals | None = None
     thresholds: ValidationThresholds
     gate_passed: bool
     groups: list[GroupValidationReport] = Field(default_factory=list)

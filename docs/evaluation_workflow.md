@@ -147,9 +147,27 @@ vectory validate-judge judge-splits/test.jsonl \
 
 When `--evaluator` is supplied, Vectory runs the same leakage check against the test records and embeds the result in the report. An evaluator whose definition contains test text is refused: the gate fails with a blocker naming the leaked records, because its measured accuracy would include records it was built from. The gate also fails when the check could not compare anything, that is when the test records carry none of the compared fields or every value is too short to compare; point `--text-fields` at columns the test split actually has, and use `--min-leakage-characters` to control the shortest text compared.
 
-The split manifest fingerprints every original test field independently and designates the judge prediction column at split time. You may add or replace that one declared output column after splitting; Vectory verifies that labels, inputs, metadata, ordering, and record count still match the untouched test partition, and rejects a validator that names a different mutable field. The report includes this provenance, the confusion matrix, balanced accuracy, per-class precision/recall/F1, bootstrap intervals, product-dimension slices, thresholds, and gate result. When an evaluator artifact declares stricter thresholds than the CLI baseline, Vectory enforces the stricter values and records both threshold sources in the report. Updating an evaluator requires verified split provenance and appends the report to its validation history. The command exits nonzero when provenance fails, the gate fails, either class is absent, the evaluator's definition overlaps the test split, the leakage check compared no field, or the evaluator's fix-review checkpoint is incomplete.
+The split manifest fingerprints every original test field independently and designates the judge prediction column at split time. You may add or replace that one declared output column after splitting; Vectory verifies that labels, inputs, metadata, ordering, and record count still match the untouched test partition, and rejects a validator that names a different mutable field. The report includes this provenance, the confusion matrix, balanced accuracy, per-class precision/recall/F1, bootstrap intervals, item-clustered intervals for agreement, TPR, and TNR, product-dimension slices, thresholds, and gate result. When an evaluator artifact declares stricter thresholds than the CLI baseline, Vectory enforces the stricter values and records both threshold sources in the report. Updating an evaluator requires verified split provenance and appends the report to its validation history. The command exits nonzero when provenance fails, the gate fails, either class is absent, the evaluator's definition overlaps the test split, the leakage check compared no field, or the evaluator's fix-review checkpoint is incomplete.
 
 Raw agreement alone can be misleading on imbalanced data. Inspect false passes in particular: these are human failures that the automated judge allowed through.
+
+### Intervals that respect repeated samples
+
+The report's `clustered_intervals_95` block wraps agreement, TPR, and TNR in 95% confidence intervals, printed as `point [lo, hi] (95%)`. With one labeled row per item, each rate gets the closed-form Wilson score interval, whose bounds stay inside `[0, 1]` even when the judge agreed on every row.
+
+When the same item was judged several times, name the column that identifies the item:
+
+```bash
+vectory validate-judge judge-splits/test.jsonl \
+  --human-column human_label \
+  --judge-column judge_label \
+  --item-column item_id \
+  --split-manifest judge-splits/split_manifest.json
+```
+
+Repeated samples of one item are correlated, so Vectory then resamples whole items rather than rows: each bootstrap draw takes as many items as were observed, with replacement, and carries all of that item's rows along. Row-level resampling would treat `k` correlated samples as `k` independent observations and report an interval that is too narrow. The default method is a bias-corrected and accelerated (BCa) bootstrap; `--bootstrap-iterations` sets the resample count, must be positive, and `--seed` makes the bounds reproducible. Each interval records the method, the item count, the row count, and the resample count, so a reader can tell a narrow interval backed by many items from a narrow interval backed by repetition.
+
+Every row needs an identifier the column can cluster on. A null, blank, or non-scalar value is refused rather than pooled, because rows that share a missing identifier are not samples of the same item. When all the rows behind a rate belong to one item, the rate is reported as `0.750 [0.000, 1.000] (95%)` with the method `single_cluster`: one item cannot show how the rate varies between items, and a collapsed interval would read as certainty. Judge more items to narrow it.
 
 ## Estimate the true pass rate
 

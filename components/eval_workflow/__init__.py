@@ -19,6 +19,7 @@ from .promotion import (
     validate_evaluator_definition,
 )
 from .schemas import (
+    ClusteredIntervals,
     EvaluatorDefinition,
     JudgeValidationReport,
     LeakageReport,
@@ -28,6 +29,7 @@ from .schemas import (
 )
 from .trace_review import normalize_trace_segments
 from .validation import (
+    agreement_intervals,
     bootstrap_metric_intervals,
     corrected_success_rate,
     estimate_success_rate,
@@ -49,10 +51,12 @@ from .workspace import (
 __all__ = [
     "DEFAULT_MINIMUM_CHARACTERS",
     "HELD_OUT_SPLITS",
+    "ClusteredIntervals",
     "EvaluatorDefinition",
     "JudgeValidationReport",
     "LeakageReport",
     "SuccessRateReport",
+    "agreement_intervals",
     "archive_review_workspace",
     "bootstrap_metric_intervals",
     "build_evaluator_definition",

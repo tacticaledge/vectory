@@ -19,6 +19,7 @@ from components.eval_workflow import (
     JudgeValidationReport,
     LeakageReport,
     SuccessRateReport,
+    agreement_intervals,
     archive_review_workspace,
     bootstrap_metric_intervals,
     build_evaluator_definition,
@@ -44,6 +45,7 @@ from components.evaluators.rubric import (
     parse_rubric_response,
     parse_rubric_spec,
 )
+from components.intervals import format_interval
 
 from . import __version__
 
@@ -171,6 +173,32 @@ def _write_json(path: Path, payload: object) -> None:
 
 def _write_jsonl(path: Path, records: list[dict]) -> None:
     save_jsonl_records(path, records)
+
+
+def _clustering_item_ids(records: list[dict], column: str | None) -> list | None:
+    """Item identifiers to cluster rows on, rejecting values that name no item.
+
+    A null, blank, or non-scalar value would collapse every row carrying it into one
+    cluster of unrelated observations, so the column is refused instead of silently
+    merging rows. Missing CSV cells arrive as NaN, which is also not an identifier.
+    """
+
+    if not column:
+        return None
+    item_ids = [record[column] for record in records]
+    unusable = sum(
+        1
+        for value in item_ids
+        if not isinstance(value, (str, int, float))
+        or (isinstance(value, float) and value != value)
+        or (isinstance(value, str) and not value.strip())
+    )
+    if unusable:
+        raise ValueError(
+            f"Item column '{column}' has {unusable} row(s) with a missing, blank, or "
+            "non-scalar identifier; every row needs an item id to cluster on"
+        )
+    return item_ids
 
 
 def _records_sha256(records: list[dict], fields: list[str] | None = None) -> str:
@@ -525,6 +553,8 @@ def run_validate_judge(args: argparse.Namespace) -> int:
         raise ValueError("TPR and TNR thresholds must be between 0 and 1")
     if args.human_column == args.judge_column:
         raise ValueError("Human and judge label columns must be different")
+    if args.bootstrap_iterations <= 0:
+        raise ValueError("Bootstrap iterations must be positive")
     records = _load_records(args.dataset)
     provenance = _verify_test_split_provenance(
         args.dataset,
@@ -538,6 +568,8 @@ def run_validate_judge(args: argparse.Namespace) -> int:
         for column in (args.human_column, args.judge_column)
         if any(column not in record for record in records)
     ]
+    if args.item_column and any(args.item_column not in record for record in records):
+        missing.append(args.item_column)
     if missing:
         raise ValueError(f"Missing required label columns: {', '.join(missing)}")
     human_labels = [record[args.human_column] for record in records]
@@ -549,6 +581,14 @@ def run_validate_judge(args: argparse.Namespace) -> int:
         iterations=args.bootstrap_iterations,
         seed=args.seed,
     )
+    clustered = agreement_intervals(
+        human_labels,
+        judge_labels,
+        item_ids=_clustering_item_ids(records, args.item_column),
+        resamples=args.bootstrap_iterations,
+        seed=args.seed,
+    )
+    clustered["item_column"] = args.item_column
     evaluator = (
         parse_evaluator_definition(
             json.loads(args.evaluator.read_text(encoding="utf-8"))
@@ -596,6 +636,7 @@ def run_validate_judge(args: argparse.Namespace) -> int:
         "evaluator_label_column": args.judge_column,
         "metrics": metrics,
         "confidence_intervals_95": intervals,
+        "clustered_intervals_95": clustered,
         "labels_sha256": _records_sha256(records, [args.human_column, args.judge_column]),
         "thresholds": {
             "minimum_tpr": effective_min_tpr,
@@ -653,6 +694,13 @@ def run_validate_judge(args: argparse.Namespace) -> int:
         f"TNR={metrics['tnr'] if metrics['tnr'] is not None else 'n/a'}, "
         f"balanced_accuracy={metrics['balanced_accuracy'] if metrics['balanced_accuracy'] is not None else 'n/a'}"
     )
+    print(
+        f"Agreement: {format_interval(clustered['agreement'])} over {clustered['items']} item(s), "
+        f"{clustered['agreement']['method']}"
+    )
+    for name in ("tpr", "tnr"):
+        if clustered[name] is not None:
+            print(f"{name.upper()}: {format_interval(clustered[name])}")
     for blocker in typed_report.gate_blockers:
         print(f"Blocker: {blocker}")
     print("Gate: PASS" if gate_passed else "Gate: FAIL")
@@ -760,8 +808,8 @@ def run_estimate(args: argparse.Namespace) -> int:
     print(
         "Success rate: "
         f"observed={estimate['observed_pass_rate']:.3f}, "
-        f"corrected={estimate['corrected_pass_rate']:.3f}, "
-        f"95% CI=[{interval[0]:.3f}, {interval[1]:.3f}]"
+        f"corrected={estimate['corrected_pass_rate']:.3f} "
+        f"[{interval[0]:.3f}, {interval[1]:.3f}] (95%)"
     )
     for blocker in blockers:
         print(f"Blocker: {blocker}")
@@ -1062,7 +1110,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.8,
         help="Minimum true-fail rate baseline. Evaluator contracts may require more. Default: 0.8.",
     )
-    validate_parser.add_argument("--bootstrap-iterations", type=int, default=2000)
+    validate_parser.add_argument(
+        "--item-column",
+        help=(
+            "Column naming the item behind each labeled row. Rows sharing an item are "
+            "resampled together, so repeated samples of one item do not narrow the "
+            "agreement, TPR, and TNR intervals."
+        ),
+    )
+    validate_parser.add_argument(
+        "--bootstrap-iterations",
+        type=int,
+        default=2000,
+        help="Resamples behind each interval. Must be positive. Default: 2000.",
+    )
     validate_parser.add_argument("--seed", type=int, default=42)
     validate_parser.add_argument("--out", type=Path, help="Optional JSON validation report path.")
     validate_parser.add_argument("--evaluator", type=Path, help="Optional evaluator JSON whose status should be updated.")

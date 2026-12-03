@@ -3,10 +3,12 @@ Tests for VectoryBenchmark scoring, pathologies, and aggregation.
 """
 
 import csv
+import importlib.util
 import json
 from pathlib import Path
 from statistics import mean
 
+import pandas as pd
 import pytest
 
 from components.vectory_benchmark.leaderboard import build_leaderboard
@@ -18,6 +20,7 @@ from components.vectory_benchmark.reports import (
 from components.vectory_benchmark.reliability import (
     pass_at_k,
     pass_hat_k,
+    pass_rate_interval,
     reliability_summary,
     task_reliability_rows,
 )
@@ -25,6 +28,17 @@ from components.vectory_benchmark.schemas import AgentRun, BenchmarkTask, EventT
 from components.vectory_benchmark.scoring import score_run, score_submission
 from components.vectory_benchmark.suite import load_suite
 from components.vectory_benchmark.trace_parser import load_submission_payload, normalize_run
+
+
+RUNNER_SCRIPT = Path(__file__).resolve().parents[1] / "scripts/run_vectory_benchmark.py"
+
+
+def _load_runner_module():
+    spec = importlib.util.spec_from_file_location("run_vectory_benchmark", RUNNER_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_load_default_suite_has_unique_tasks():
@@ -343,6 +357,95 @@ def test_leaderboard_keeps_robust_pass_at_5_without_repeated_runs():
     assert reliability_summary(scores)["reliability_k"] is None
 
 
+def test_cli_summary_prints_the_pass_rate_with_its_interval(capsys):
+    scores = _repeated_scores([True, True], task_id="coding.repeat_a")
+    scores += _repeated_scores([True, False], task_id="coding.repeat_b")
+
+    _load_runner_module()._print_summary(scores, pd.DataFrame())
+    output = capsys.readouterr().out
+
+    assert "Pass@1: 0.750 [" in output
+    assert "] (95%)" in output
+    assert "Pass@1 interval: bca, clustered on 2 task execution(s)" in output
+
+
+def test_pass_rate_interval_refuses_to_narrow_one_task_execution():
+    # Repeated runs of one task say nothing about how the rate varies between
+    # tasks, so resampling that single cluster must not report certainty.
+    scores = _repeated_scores([True, True, True, False])
+
+    interval = pass_rate_interval(scores)
+
+    assert interval.clusters == 1
+    assert interval.observations == 4
+    assert interval.point == pytest.approx(0.75)
+    assert interval.method == "single_cluster"
+    assert (interval.low, interval.high) == (0.0, 1.0)
+    assert interval.resamples == 0
+
+
+def test_pass_rate_interval_uses_wilson_without_repeated_runs():
+    scores = _repeated_scores([True], task_id="coding.repeat_a")
+    scores += _repeated_scores([False], task_id="coding.repeat_b")
+
+    interval = pass_rate_interval(scores)
+
+    assert interval.method == "wilson"
+    assert interval.point == pytest.approx(0.5)
+    assert interval.clusters == 2
+    assert 0.0 < interval.low < 0.5 < interval.high < 1.0
+
+
+def test_pass_rate_interval_keeps_agents_in_separate_clusters():
+    # Two agents, one run each on the same task: two independent executions, not
+    # one correlated pair, so the rate gets the closed-form Wilson interval.
+    scores = _repeated_scores([True], agent="RepeatAgent")
+    scores += _repeated_scores([False], agent="OtherAgent")
+
+    interval = pass_rate_interval(scores)
+
+    assert interval.clusters == 2
+    assert interval.method == "wilson"
+    assert interval.point == pytest.approx(0.5)
+    assert 0.0 < interval.low < 0.5 < interval.high < 1.0
+
+
+def test_pass_rate_interval_clusters_repeated_runs_of_one_task():
+    # Four tasks, three runs each, with every run of a task agreeing.
+    scores = []
+    for index, outcome in enumerate([True, True, True, False]):
+        scores += _repeated_scores([outcome] * 3, task_id=f"coding.repeat_{index}")
+
+    clustered = pass_rate_interval(scores, resamples=1000, seed=4)
+    rows = pass_rate_interval(
+        [score.model_copy(update={"task_id": score.run_id}) for score in scores],
+        resamples=1000,
+        seed=4,
+    )
+
+    assert clustered.clusters == 4
+    assert clustered.observations == 12
+    assert clustered.point == pytest.approx(rows.point)
+    assert clustered.width > rows.width
+
+
+def test_pass_rate_interval_point_matches_the_leaderboard_pass_at_1():
+    # Unequal run counts per task execution: Pass@1 is the fraction of scored runs
+    # that pass, the same quantity the leaderboard reports, so a task run four
+    # times contributes four runs. Clustering widens the interval around that rate
+    # instead of giving every task execution one vote.
+    scores = _repeated_scores([True] * 4, task_id="coding.repeat_a")
+    scores += _repeated_scores([False], task_id="coding.repeat_b")
+
+    interval = pass_rate_interval(scores, resamples=1000, seed=4)
+    entry = build_leaderboard(scores).iloc[0]
+
+    assert interval.clusters == 2
+    assert interval.observations == 5
+    assert interval.point == pytest.approx(0.8)
+    assert interval.point == pytest.approx(entry["pass_at_1"])
+
+
 def test_trace_parser_accepts_jsonl_and_aliases():
     payload = load_submission_payload(
         '{"agent_name":"AliasAgent","model_name":"m","query":"task.x","id":"r0","answer":"done","events":[{"tool_name":"search","arguments":{"q":"x"}}]}'
@@ -586,6 +689,62 @@ def test_report_bundle_includes_task_reliability(tmp_path):
     assert "pass_hat_k" in (tmp_path / "task_reliability.csv").read_text()
     assert "Task Reliability" in report
     assert "Pass^3" in report
+
+    pass_rate = json.loads((tmp_path / "pass_rate.json").read_text())
+
+    assert pass_rate["point"] == pytest.approx(2 / 3)
+    assert pass_rate["clusters"] == 1
+    assert pass_rate["observations"] == 3
+    assert f"{pass_rate['point']:.3f} [" in report
+    assert "(95%) clustered on 1 task execution(s)" in report
+
+
+def test_report_bundle_without_scores_lists_only_written_artifacts(tmp_path):
+    suite = load_suite()
+
+    write_report_bundle(
+        tmp_path,
+        suite=suite,
+        tasks=suite.tasks,
+        runs=[],
+        scores=[],
+        leaderboard_rows=[],
+    )
+
+    report = (tmp_path / "index.html").read_text()
+
+    assert not (tmp_path / "pass_rate.json").exists()
+    assert "pass_rate.json" not in report
+    assert "benchmark_card.json" in report
+    assert "no runs scored" in report
+
+
+def test_report_bundle_rerun_without_scores_drops_stale_pass_rate(tmp_path):
+    suite = load_suite()
+    scores = _repeated_scores([True, False, True])
+
+    write_report_bundle(
+        tmp_path,
+        suite=suite,
+        tasks=suite.tasks,
+        runs=[],
+        scores=scores,
+        leaderboard_rows=build_leaderboard(scores).to_dict(orient="records"),
+    )
+
+    assert (tmp_path / "pass_rate.json").is_file()
+
+    write_report_bundle(
+        tmp_path,
+        suite=suite,
+        tasks=suite.tasks,
+        runs=[],
+        scores=[],
+        leaderboard_rows=[],
+    )
+
+    assert not (tmp_path / "pass_rate.json").exists()
+    assert "pass_rate.json" not in (tmp_path / "index.html").read_text()
 
 
 def test_mixed_submission_leaderboard_json_is_strict(tmp_path):
