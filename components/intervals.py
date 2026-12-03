@@ -215,6 +215,11 @@ def cluster_bootstrap(
     before applying `statistic`, which defaults to the mean. One observation per
     cluster gives the naive row-level bootstrap.
 
+    Pooling is row-weighted: a cluster with more observations contributes more of
+    them, so the point estimate stays the row-level rate or mean that the rest of a
+    report quotes. Clustering sets how wide the interval is, not which quantity it
+    brackets.
+
     At least two non-empty clusters are required: resampling one cluster returns
     that same cluster every time, so the bounds would collapse onto the point
     estimate and claim certainty the single item cannot support.

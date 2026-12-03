@@ -429,6 +429,23 @@ def test_pass_rate_interval_clusters_repeated_runs_of_one_task():
     assert clustered.width > rows.width
 
 
+def test_pass_rate_interval_point_matches_the_leaderboard_pass_at_1():
+    # Unequal run counts per task execution: Pass@1 is the fraction of scored runs
+    # that pass, the same quantity the leaderboard reports, so a task run four
+    # times contributes four runs. Clustering widens the interval around that rate
+    # instead of giving every task execution one vote.
+    scores = _repeated_scores([True] * 4, task_id="coding.repeat_a")
+    scores += _repeated_scores([False], task_id="coding.repeat_b")
+
+    interval = pass_rate_interval(scores, resamples=1000, seed=4)
+    entry = build_leaderboard(scores).iloc[0]
+
+    assert interval.clusters == 2
+    assert interval.observations == 5
+    assert interval.point == pytest.approx(0.8)
+    assert interval.point == pytest.approx(entry["pass_at_1"])
+
+
 def test_trace_parser_accepts_jsonl_and_aliases():
     payload = load_submission_payload(
         '{"agent_name":"AliasAgent","model_name":"m","query":"task.x","id":"r0","answer":"done","events":[{"tool_name":"search","arguments":{"q":"x"}}]}'

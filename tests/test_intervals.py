@@ -140,6 +140,25 @@ def test_rate_interval_clusters_repeated_samples_of_one_item():
     assert clustered.width > pooled.width
 
 
+def test_rate_interval_keeps_the_row_level_rate_when_items_repeat_unevenly():
+    # One item ran twenty times and passed, another ran once and failed. The
+    # estimand is the fraction of rows that pass, so the point estimate stays at
+    # 20/21 rather than being re-weighted to one vote per item. Clustering changes
+    # how wide the interval is, not which quantity it brackets.
+    outcomes = [True] * 20 + [False]
+    item_ids = ["a"] * 20 + ["b"]
+
+    clustered = rate_interval(outcomes, item_ids=item_ids, resamples=1000, seed=6)
+    rows = rate_interval(outcomes)
+
+    assert clustered.clusters == 2
+    assert clustered.observations == 21
+    assert clustered.point == pytest.approx(20 / 21)
+    assert clustered.point == pytest.approx(rows.point)
+    # Twenty correlated rows of one item carry less evidence than 21 independent ones.
+    assert clustered.width > rows.width
+
+
 def test_rate_interval_keeps_mixed_type_item_ids_in_separate_clusters():
     # A JSON column may hold the integer 1 in one row and the string "1" in
     # another; those name different items and must not collapse into one cluster.
