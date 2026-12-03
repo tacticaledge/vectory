@@ -143,7 +143,8 @@ def agreement_intervals(
     ``item_ids`` names the item each labeled row belongs to, so k repeated samples
     of one item are resampled together instead of counting as k independent
     observations. With one row per item each rate gets the closed-form Wilson
-    interval, which needs no resampling.
+    interval, which needs no resampling. A rate whose rows all belong to one item
+    reports the full [0, 1] range instead of a collapsed bootstrap interval.
     """
     if len(human_labels) != len(evaluator_labels):
         raise ValueError("Human and evaluator label counts must match")

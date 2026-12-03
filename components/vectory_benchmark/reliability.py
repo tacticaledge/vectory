@@ -108,7 +108,8 @@ def pass_rate_interval(
     many independent observations. Two agents on the same task are independent
     executions and stay in separate clusters, matching how per-task reliability
     rows are grouped. A submission with a single run per task execution gets the
-    closed-form Wilson interval.
+    closed-form Wilson interval; repeated runs of one single task execution leave
+    nothing to resample and report the full [0, 1] range.
     """
 
     if not scores:

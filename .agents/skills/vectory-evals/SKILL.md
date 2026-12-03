@@ -41,7 +41,7 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
    A nonzero exit status means the evaluator must not gate releases, including when `--evaluator` is supplied and its definition overlaps the test split. Use `--group-by` with product dimensions such as feature, scenario, and persona when those fields exist.
 
-   Quote agreement, TPR, and TNR as `point [lo, hi] (95%)` from the report's `clustered_intervals_95` block, not as bare point estimates. When the test set holds several judged samples of the same item, pass `--item-column` so the interval resamples whole items; without it, `k` correlated samples read as `k` independent observations and the interval comes out too narrow. One sample per item uses the closed-form Wilson interval and needs no resampling.
+   Quote agreement, TPR, and TNR as `point [lo, hi] (95%)` from the report's `clustered_intervals_95` block, not as bare point estimates. When the test set holds several judged samples of the same item, pass `--item-column` so the interval resamples whole items; without it, `k` correlated samples read as `k` independent observations and the interval comes out too narrow. One sample per item uses the closed-form Wilson interval and needs no resampling, and a rate backed by a single item reports the full `[0.000, 1.000]` range under the method `single_cluster`, which calls for more items rather than a quoted rate.
 
 7. To report how often a validated evaluator's target actually passes on a random sample of new outputs, run:
 
@@ -61,7 +61,7 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
 11. When reliability under repetition matters, submit several runs per `task_id` to `vectory benchmark`. The leaderboard and report bundle then add unbiased `pass@k` and `pass^k`; quote `pass^k`, success on every one of `k` tries, for production readiness, and say which `k` and how many repeated tasks it covers.
 
-12. Report every pass rate with its interval. `vectory benchmark` prints Pass@1 as `point [lo, hi] (95%)` and writes `pass_rate.json` in the report bundle; the interval clusters on each agent, model, and task, so repeated runs of one task do not count as independent evidence. Say how many task executions and runs the interval covers, and read a wide interval as a request for more runs rather than as a failing agent.
+12. Report every pass rate with its interval. `vectory benchmark` prints Pass@1 as `point [lo, hi] (95%)` and writes `pass_rate.json` in the report bundle; the interval clusters on each agent, model, and task, so repeated runs of one task do not count as independent evidence. Say how many task executions and runs the interval covers, and read a wide interval as a request for more runs rather than as a failing agent; a `[0.000, 1.000]` interval means one task execution carried the whole rate.
 
 ## Preserve these invariants
 
