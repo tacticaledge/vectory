@@ -363,8 +363,11 @@ def _render_html_report(
         pass_rate = pass_rate_interval(scores)
         pass_rate_value = f"{pass_rate.point:.1%}"
         pass_rate_label = (
-            f"{format_interval(pass_rate)} clustered on {pass_rate.clusters} task(s)"
+            f"{format_interval(pass_rate)} clustered on {pass_rate.clusters} task execution(s)"
         )
+    # The bundle omits pass_rate.json when nothing was scored, so the artifact list
+    # names only files a reader can actually open.
+    pass_rate_artifact = "<code>pass_rate.json</code>, " if scores else ""
     gate_label = "not evaluated"
     if gate is not None:
         gate_label = "passed" if gate.passed else "failed"
@@ -431,7 +434,7 @@ def _render_html_report(
   <h2>Checkpoints</h2>
   {_html_table(checkpoint_data[:50]) if checkpoint_data else '<p class="muted">No checkpoint events submitted.</p>'}
   <h2>Artifacts</h2>
-  <p class="muted">This bundle includes <code>scores.json</code>, <code>leaderboard.json</code>, <code>task_reliability.json</code>, <code>pass_rate.json</code>, <code>pathologies.json</code>, <code>claim_evidence_table.json</code>, <code>checkpoints.json</code>, and <code>benchmark_card.json</code>.</p>
+  <p class="muted">This bundle includes <code>scores.json</code>, <code>leaderboard.json</code>, <code>task_reliability.json</code>, {pass_rate_artifact}<code>pathologies.json</code>, <code>claim_evidence_table.json</code>, <code>checkpoints.json</code>, and <code>benchmark_card.json</code>.</p>
 </main>
 </body>
 </html>

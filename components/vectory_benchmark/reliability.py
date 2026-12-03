@@ -101,18 +101,21 @@ def pass_rate_interval(
     resamples: int = DEFAULT_RESAMPLES,
     seed: int = DEFAULT_SEED,
 ) -> ConfidenceInterval:
-    """Pass@1 with a confidence interval clustered on `task_id`.
+    """Pass@1 with a confidence interval clustered on each agent/model/task.
 
-    Repeated runs of one task are correlated, so the task travels as one unit in
-    every resample instead of counting as that many independent observations. A
-    submission with a single run per task gets the closed-form Wilson interval.
+    Repeated runs of one task by one agent and model are correlated, so that task
+    execution travels as one unit in every resample instead of counting as that
+    many independent observations. Two agents on the same task are independent
+    executions and stay in separate clusters, matching how per-task reliability
+    rows are grouped. A submission with a single run per task execution gets the
+    closed-form Wilson interval.
     """
 
     if not scores:
         raise ValueError("At least one scored run is required")
     return rate_interval(
         [score.passed for score in scores],
-        item_ids=[score.task_id for score in scores],
+        item_ids=[(score.agent, score.model, score.task_id) for score in scores],
         confidence=confidence,
         resamples=resamples,
         seed=seed,
