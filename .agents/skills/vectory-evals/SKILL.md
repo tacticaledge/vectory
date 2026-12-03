@@ -61,7 +61,7 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
 11. When reliability under repetition matters, submit several runs per `task_id` to `vectory benchmark`. The leaderboard and report bundle then add unbiased `pass@k` and `pass^k`; quote `pass^k`, success on every one of `k` tries, for production readiness, and say which `k` and how many repeated tasks it covers.
 
-12. Report every pass rate with its interval. `vectory benchmark` prints Pass@1 as `point [lo, hi] (95%)` and writes `pass_rate.json` in the report bundle; the interval clusters on `task_id`, so repeated runs of one task do not count as independent evidence. Say how many tasks and runs the interval covers, and read a wide interval as a request for more runs rather than as a failing agent.
+12. Report every pass rate with its interval. `vectory benchmark` prints Pass@1 as `point [lo, hi] (95%)` and writes `pass_rate.json` in the report bundle; the interval clusters on each agent, model, and task, so repeated runs of one task do not count as independent evidence. Say how many task executions and runs the interval covers, and read a wide interval as a request for more runs rather than as a failing agent.
 
 ## Preserve these invariants
 

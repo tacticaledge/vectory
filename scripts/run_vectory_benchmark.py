@@ -59,7 +59,10 @@ def _print_summary(scores, leaderboard) -> None:
     if total:
         pass_rate = pass_rate_interval(scores)
         print(f"Pass@1: {format_interval(pass_rate)}")
-        print(f"Pass@1 interval: {pass_rate.method}, clustered on {pass_rate.clusters} task(s)")
+        print(
+            f"Pass@1 interval: {pass_rate.method}, "
+            f"clustered on {pass_rate.clusters} task execution(s)"
+        )
     else:
         print("Pass@1: n/a")
     print(f"Mean Vectory Score: {mean_score:.3f}")

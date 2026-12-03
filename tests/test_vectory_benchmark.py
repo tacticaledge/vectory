@@ -365,7 +365,7 @@ def test_cli_summary_prints_the_pass_rate_with_its_interval(capsys):
 
     assert "Pass@1: 0.750 [" in output
     assert "] (95%)" in output
-    assert "Pass@1 interval: bca, clustered on 1 task(s)" in output
+    assert "Pass@1 interval: bca, clustered on 1 task execution(s)" in output
 
 
 def test_pass_rate_interval_uses_wilson_without_repeated_runs():
@@ -377,6 +377,20 @@ def test_pass_rate_interval_uses_wilson_without_repeated_runs():
     assert interval.method == "wilson"
     assert interval.point == pytest.approx(0.5)
     assert interval.clusters == 2
+    assert 0.0 < interval.low < 0.5 < interval.high < 1.0
+
+
+def test_pass_rate_interval_keeps_agents_in_separate_clusters():
+    # Two agents, one run each on the same task: two independent executions, not
+    # one correlated pair, so the rate gets the closed-form Wilson interval.
+    scores = _repeated_scores([True], agent="RepeatAgent")
+    scores += _repeated_scores([False], agent="OtherAgent")
+
+    interval = pass_rate_interval(scores)
+
+    assert interval.clusters == 2
+    assert interval.method == "wilson"
+    assert interval.point == pytest.approx(0.5)
     assert 0.0 < interval.low < 0.5 < interval.high < 1.0
 
 
@@ -649,7 +663,27 @@ def test_report_bundle_includes_task_reliability(tmp_path):
     assert pass_rate["clusters"] == 1
     assert pass_rate["observations"] == 3
     assert f"{pass_rate['point']:.3f} [" in report
-    assert "(95%) clustered on 1 task(s)" in report
+    assert "(95%) clustered on 1 task execution(s)" in report
+
+
+def test_report_bundle_without_scores_lists_only_written_artifacts(tmp_path):
+    suite = load_suite()
+
+    write_report_bundle(
+        tmp_path,
+        suite=suite,
+        tasks=suite.tasks,
+        runs=[],
+        scores=[],
+        leaderboard_rows=[],
+    )
+
+    report = (tmp_path / "index.html").read_text()
+
+    assert not (tmp_path / "pass_rate.json").exists()
+    assert "pass_rate.json" not in report
+    assert "benchmark_card.json" in report
+    assert "no runs scored" in report
 
 
 def test_mixed_submission_leaderboard_json_is_strict(tmp_path):

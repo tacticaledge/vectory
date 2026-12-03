@@ -604,7 +604,7 @@ with tab3:
                 "Pass@1",
                 f"{pass_rate.point:.1%}",
                 f"Completed runs meeting pass threshold. {format_interval(pass_rate)}, "
-                f"clustered on {pass_rate.clusters} task(s).",
+                f"clustered on {pass_rate.clusters} task execution(s).",
             )
         with col3:
             _stat_card("Pathology Risk", f"{score_df['pathology_risk'].mean():.3f}", "Aggregate behavior penalty.")

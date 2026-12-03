@@ -325,7 +325,7 @@ vectory benchmark data/vectory_benchmark/example_policy_proof_submission.json \
 
 The report bundle includes `index.html`, `scores.json`, `leaderboard.json`, `task_reliability.json`, `pass_rate.json`, `pathologies.json`, `claim_evidence_table.json`, `checkpoints.json`, and `benchmark_card.json`.
 
-The CLI summary, the app, and the report bundle quote Pass@1 as `point [lo, hi] (95%)`. The interval clusters on `task_id`, so repeated runs of one task travel together and do not count as that many independent observations. `pass_rate.json` records the bounds, the method, and how many tasks and runs they cover.
+The CLI summary, the app, and the report bundle quote Pass@1 as `point [lo, hi] (95%)`. The interval clusters on each agent, model, and task, so repeated runs of one task travel together and do not count as that many independent observations. `pass_rate.json` records the bounds, the method, and how many task executions and runs they cover.
 
 Give a task a reference tool-call trajectory to score how closely the trace followed it. Every scored run reports `redundant_call_rate`, and tasks with a `reference_trajectory` also report `trajectory_exact_match`, `trajectory_in_order_recall` (LCS over the reference length), `trajectory_any_order_recall` (multiset), and `trajectory_precision` in `scores.json` and `scores.csv`:
 

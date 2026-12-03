@@ -114,7 +114,7 @@ The public Vectory Score is a weighted score from `0.0` to `1.0`.
 Vectory Benchmark reports both an overall score and operational metrics:
 
 - `vectory_score`: weighted reliability score.
-- `pass_at_1`: fraction of submitted scored runs that pass, reported with a 95% confidence interval clustered on `task_id`.
+- `pass_at_1`: fraction of submitted scored runs that pass, reported with a 95% confidence interval clustered on each agent, model, and task.
 - `robust_pass_at_5`: fraction of tasks solved at least once within five runs.
 - `pass_at_k`: unbiased `pass@k`, the chance that at least one of `k` sampled runs passes.
 - `pass_hat_k`: unbiased `pass^k`, the chance that every one of `k` sampled runs passes.
@@ -206,7 +206,7 @@ task_reliability_rows(scores)   # per-task trials, successes, pass@k, pass^k
 
 A pass rate from twelve runs and a pass rate from twelve hundred runs read the same as point estimates. The CLI summary, the app, and the report bundle therefore quote Pass@1 as `point [lo, hi] (95%)`.
 
-The resampling unit is the task, not the run. Repeated runs of one `task_id` are correlated, so a row-level bootstrap would treat `k` correlated runs as `k` independent observations and report an interval that is too narrow. `pass_rate_interval` resamples whole tasks with replacement, which keeps every run of a task together:
+The resampling unit is the task execution, not the run. Repeated runs of one `task_id` by one agent and model are correlated, so a row-level bootstrap would treat `k` correlated runs as `k` independent observations and report an interval that is too narrow. `pass_rate_interval` resamples whole task executions with replacement, which keeps every run of one agent, model, and task together. Two agents on the same task are independent executions and stay in separate clusters, the same grouping the per-task reliability rows use:
 
 ```python
 from components.vectory_benchmark import pass_rate_interval
@@ -214,11 +214,11 @@ from components.intervals import format_interval
 
 interval = pass_rate_interval(scores)
 format_interval(interval)   # 'point [lo, hi] (95%)'
-interval.clusters           # tasks behind the estimate
+interval.clusters           # agent/model/task executions behind the estimate
 interval.observations       # runs behind the estimate
 ```
 
-Submissions with a single run per task need no resampling: the rate gets the closed-form Wilson score interval, whose bounds stay inside `[0, 1]` even when every run passed or every run failed. Otherwise the default is a bias-corrected and accelerated (BCa) bootstrap over 2000 resamples, with `percentile` and `basic` also available. `components/intervals.py` exposes the same helpers for any rate or metric mean:
+Submissions with a single run per task execution need no resampling: the rate gets the closed-form Wilson score interval, whose bounds stay inside `[0, 1]` even when every run passed or every run failed. Otherwise the default is a bias-corrected and accelerated (BCa) bootstrap over 2000 resamples, with `percentile` and `basic` also available. `components/intervals.py` exposes the same helpers for any rate or metric mean:
 
 ```python
 from components.intervals import cluster_bootstrap, mean_interval, rate_interval, wilson_interval
@@ -229,7 +229,7 @@ mean_interval(scores_per_run, item_ids=task_ids)
 cluster_bootstrap(runs_by_item, method="percentile", resamples=2000, seed=42)
 ```
 
-Every bound is deterministic for a given seed, so two runs of the same report produce identical numbers. Report the interval, and say how many tasks and runs it covers; a wide interval is a request for more runs, not a failing agent.
+Every bound is deterministic for a given seed, so two runs of the same report produce identical numbers. Report the interval, and say how many task executions and runs it covers; a wide interval is a request for more runs, not a failing agent.
 
 ## Pathology Taxonomy
 
@@ -373,7 +373,7 @@ The bundle contains:
 - `scores.json` and `scores.csv`: per-run score dimensions and trajectory metrics.
 - `leaderboard.json`: aggregate leaderboard rows, including `pass_at_k` and `pass_hat_k`.
 - `task_reliability.json` and `.csv`: per-task trials, successes, `pass@k`, and `pass^k`.
-- `pass_rate.json`: Pass@1 with its 95% confidence interval, the interval method, and the task and run counts behind it.
+- `pass_rate.json`: Pass@1 with its 95% confidence interval, the interval method, and the task-execution and run counts behind it. Written only when the submission scored at least one run, and the report's artifact list names it only then.
 - `pathologies.json` and `pathologies.csv`: detected failure modes with evidence and recommendations.
 - `claim_evidence_table.json` and `.csv`: claim-to-evidence and claim-to-obligation mapping.
 - `checkpoints.json` and `.csv`: submitted checkpoint events for progress curves.
