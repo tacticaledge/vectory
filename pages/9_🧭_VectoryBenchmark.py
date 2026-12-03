@@ -12,6 +12,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from components.intervals import format_interval
 from components.models import init_session_state
 from components.ui import (
     animated_metric,
@@ -23,6 +24,7 @@ from components.ui import (
 from components.vectory_benchmark import (
     build_leaderboard,
     load_suite,
+    pass_rate_interval,
     reliability_summary,
     score_submission,
     task_reliability_rows,
@@ -597,7 +599,13 @@ with tab3:
         with col1:
             _stat_card("Mean Score", f"{score_df['vectory_score'].mean():.3f}", "Overall weighted reliability.")
         with col2:
-            _stat_card("Pass@1", f"{score_df['passed'].mean():.1%}", "Completed runs meeting pass threshold.")
+            pass_rate = pass_rate_interval(scores)
+            _stat_card(
+                "Pass@1",
+                f"{pass_rate.point:.1%}",
+                f"Completed runs meeting pass threshold. {format_interval(pass_rate)}, "
+                f"clustered on {pass_rate.clusters} task(s).",
+            )
         with col3:
             _stat_card("Pathology Risk", f"{score_df['pathology_risk'].mean():.3f}", "Aggregate behavior penalty.")
         with col4:

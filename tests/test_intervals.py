@@ -1,0 +1,195 @@
+"""
+Tests for clustered bootstrap and closed-form confidence intervals.
+"""
+
+import json
+from math import sqrt
+from statistics import NormalDist, fmean
+
+import pytest
+
+from components.intervals import (
+    bca_quantiles,
+    cluster_bootstrap,
+    format_interval,
+    mean_interval,
+    rate_interval,
+    wilson_interval,
+)
+
+
+# Ten items, three perfectly correlated runs each: eight items always pass, two
+# always fail. Row-level resampling would read this as 30 independent runs.
+CORRELATED_ITEMS = [[1.0, 1.0, 1.0]] * 8 + [[0.0, 0.0, 0.0]] * 2
+
+# Symmetric around its mean, so the jackknife acceleration is zero and the
+# resampled means are centered on the point estimate.
+SYMMETRIC_VALUES = [-4.1, -3.2, -2.05, -1.07, 0.0, 1.07, 2.05, 3.2, 4.1]
+
+
+def test_wilson_interval_matches_the_closed_form():
+    successes, trials = 8, 10
+    z = NormalDist().inv_cdf(0.975)
+    rate = successes / trials
+    denominator = 1 + z * z / trials
+    center = (rate + z * z / (2 * trials)) / denominator
+    half_width = z * sqrt(rate * (1 - rate) / trials + z * z / (4 * trials * trials)) / denominator
+
+    interval = wilson_interval(successes, trials)
+
+    assert interval.point == pytest.approx(0.8)
+    assert interval.low == pytest.approx(center - half_width, abs=1e-9)
+    assert interval.high == pytest.approx(center + half_width, abs=1e-9)
+    assert interval.method == "wilson"
+    assert interval.resamples == 0
+
+
+def test_wilson_interval_stays_inside_zero_and_one_at_the_edges():
+    none_passed = wilson_interval(0, 12)
+    all_passed = wilson_interval(12, 12)
+
+    assert none_passed.low == 0.0
+    assert 0.0 < none_passed.high < 1.0
+    assert 0.0 < all_passed.low < 1.0
+    assert all_passed.high == 1.0
+
+
+def test_cluster_bootstrap_is_wider_than_row_level_bootstrap():
+    clustered = cluster_bootstrap(CORRELATED_ITEMS, resamples=2000, seed=11)
+    rows = [[value] for item in CORRELATED_ITEMS for value in item]
+    naive = cluster_bootstrap(rows, resamples=2000, seed=11)
+
+    assert clustered.clusters == 10
+    assert clustered.observations == 30
+    assert naive.clusters == 30
+    assert clustered.point == pytest.approx(naive.point)
+    # Correlated runs carry less evidence than the row count suggests.
+    assert clustered.width > naive.width
+    assert clustered.low < naive.low
+    assert clustered.high >= naive.high
+
+
+def test_bca_quantiles_reduce_to_the_percentile_fractions():
+    assert bca_quantiles(0.0, 0.0) == pytest.approx((0.025, 0.975), abs=1e-12)
+    assert bca_quantiles(0.0, 0.0, confidence=0.9) == pytest.approx((0.05, 0.95), abs=1e-12)
+    # A positive bias correction shifts both fractions up.
+    lower, upper = bca_quantiles(0.2, 0.0)
+    assert lower > 0.025 and upper > 0.975
+
+
+def test_bca_matches_the_percentile_interval_on_a_symmetric_fixture():
+    bca = cluster_bootstrap(
+        [[value] for value in SYMMETRIC_VALUES], resamples=2000, seed=5, method="bca"
+    )
+    percentile = cluster_bootstrap(
+        [[value] for value in SYMMETRIC_VALUES], resamples=2000, seed=5, method="percentile"
+    )
+
+    assert bca.acceleration == pytest.approx(0.0, abs=1e-9)
+    assert bca.bias_correction == pytest.approx(0.0, abs=0.01)
+    assert percentile.bias_correction is None
+    # A finite resample leaves z0 near zero rather than exactly zero, so the bounds
+    # land within a fraction of a percent of the percentile bounds.
+    assert bca.low == pytest.approx(percentile.low, abs=0.02)
+    assert bca.high == pytest.approx(percentile.high, abs=0.02)
+
+
+def test_basic_interval_reflects_the_percentile_interval():
+    basic = cluster_bootstrap(CORRELATED_ITEMS, resamples=500, seed=3, method="basic")
+    percentile = cluster_bootstrap(CORRELATED_ITEMS, resamples=500, seed=3, method="percentile")
+
+    assert basic.point == pytest.approx(percentile.point)
+    assert basic.low == pytest.approx(2 * percentile.point - percentile.high)
+    assert basic.high == pytest.approx(2 * percentile.point - percentile.low)
+
+
+def test_same_seed_reproduces_identical_bounds():
+    first = cluster_bootstrap(CORRELATED_ITEMS, resamples=2000, seed=1234)
+    second = cluster_bootstrap(CORRELATED_ITEMS, resamples=2000, seed=1234)
+    other_seed = cluster_bootstrap(CORRELATED_ITEMS, resamples=2000, seed=99)
+
+    assert json.dumps(first.model_dump()) == json.dumps(second.model_dump())
+    assert (other_seed.low, other_seed.high) != (first.low, first.high)
+
+
+def test_rate_interval_uses_wilson_for_one_sample_per_item():
+    outcomes = [True] * 8 + [False] * 2
+
+    without_items = rate_interval(outcomes)
+    with_unique_items = rate_interval(outcomes, item_ids=list(range(10)))
+
+    assert without_items.method == "wilson"
+    assert with_unique_items.method == "wilson"
+    assert without_items.model_dump() == with_unique_items.model_dump()
+    assert without_items.low == pytest.approx(wilson_interval(8, 10).low)
+
+
+def test_rate_interval_clusters_repeated_samples_of_one_item():
+    outcomes = [bool(value) for item in CORRELATED_ITEMS for value in item]
+    item_ids = [index // 3 for index in range(30)]
+
+    clustered = rate_interval(outcomes, item_ids=item_ids, resamples=2000, seed=11)
+    pooled = rate_interval(outcomes)
+
+    assert clustered.method == "bca"
+    assert clustered.clusters == 10
+    assert clustered.point == pytest.approx(pooled.point)
+    # Treating 30 correlated rows as independent understates the uncertainty.
+    assert clustered.width > pooled.width
+
+
+def test_rate_interval_keeps_bounds_inside_zero_and_one():
+    outcomes = [bool(value) for item in CORRELATED_ITEMS for value in item]
+    item_ids = [index // 3 for index in range(30)]
+
+    basic = rate_interval(
+        outcomes, item_ids=item_ids, resamples=500, seed=2, method="basic"
+    )
+
+    assert 0.0 <= basic.low <= basic.point <= basic.high <= 1.0
+
+
+def test_mean_interval_brackets_a_metric_mean():
+    values = [0.2, 0.4, 0.6, 0.8, 0.9, 0.3, 0.5, 0.7]
+
+    interval = mean_interval(values, resamples=500, seed=7)
+
+    assert interval.point == pytest.approx(fmean(values))
+    assert interval.low < interval.point < interval.high
+    assert interval.clusters == len(values)
+
+
+def test_mean_interval_widens_when_rows_repeat_an_item():
+    values = [0.2, 0.2, 0.2, 0.9, 0.9, 0.9, 0.5, 0.5, 0.5]
+    item_ids = ["a", "a", "a", "b", "b", "b", "c", "c", "c"]
+
+    clustered = mean_interval(values, item_ids=item_ids, resamples=1000, seed=7)
+    rows = mean_interval(values, resamples=1000, seed=7)
+
+    assert clustered.clusters == 3
+    assert clustered.width > rows.width
+
+
+def test_format_interval_renders_point_bounds_and_confidence():
+    assert format_interval(wilson_interval(8, 10)) == "0.800 [0.490, 0.943] (95%)"
+    assert format_interval(wilson_interval(8, 10).model_dump()) == "0.800 [0.490, 0.943] (95%)"
+    assert format_interval(wilson_interval(1, 2), digits=2) == "0.50 [0.09, 0.91] (95%)"
+
+
+def test_invalid_interval_inputs_are_rejected():
+    with pytest.raises(ValueError):
+        wilson_interval(3, 2)
+    with pytest.raises(ValueError):
+        wilson_interval(1, 0)
+    with pytest.raises(ValueError):
+        wilson_interval(1, 2, confidence=1.0)
+    with pytest.raises(ValueError):
+        cluster_bootstrap([])
+    with pytest.raises(ValueError):
+        cluster_bootstrap(CORRELATED_ITEMS, method="studentized")
+    with pytest.raises(ValueError):
+        cluster_bootstrap(CORRELATED_ITEMS, resamples=0)
+    with pytest.raises(ValueError):
+        rate_interval([])
+    with pytest.raises(ValueError):
+        rate_interval([True, False], item_ids=["a"])

@@ -5,6 +5,7 @@ from components.vectory_benchmark.pathology import detect_pathologies
 from components.vectory_benchmark.reliability import (
     pass_at_k,
     pass_hat_k,
+    pass_rate_interval,
     reliability_summary,
     task_reliability_rows,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "load_suite",
     "pass_at_k",
     "pass_hat_k",
+    "pass_rate_interval",
     "reliability_summary",
     "score_run",
     "score_submission",

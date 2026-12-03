@@ -41,6 +41,8 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
    A nonzero exit status means the evaluator must not gate releases, including when `--evaluator` is supplied and its definition overlaps the test split. Use `--group-by` with product dimensions such as feature, scenario, and persona when those fields exist.
 
+   Quote agreement, TPR, and TNR as `point [lo, hi] (95%)` from the report's `clustered_intervals_95` block, not as bare point estimates. When the test set holds several judged samples of the same item, pass `--item-column` so the interval resamples whole items; without it, `k` correlated samples read as `k` independent observations and the interval comes out too narrow. One sample per item uses the closed-form Wilson interval and needs no resampling.
+
 7. To report how often a validated evaluator's target actually passes on a random sample of new outputs, run:
 
    `vectory estimate JUDGED --judge-column JUDGE_LABEL --test-set SPLITS/test.jsonl --human-column HUMAN_LABEL --split-manifest SPLITS/split_manifest.json --out ESTIMATE`
@@ -59,6 +61,8 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
 11. When reliability under repetition matters, submit several runs per `task_id` to `vectory benchmark`. The leaderboard and report bundle then add unbiased `pass@k` and `pass^k`; quote `pass^k`, success on every one of `k` tries, for production readiness, and say which `k` and how many repeated tasks it covers.
 
+12. Report every pass rate with its interval. `vectory benchmark` prints Pass@1 as `point [lo, hi] (95%)` and writes `pass_rate.json` in the report bundle; the interval clusters on `task_id`, so repeated runs of one task do not count as independent evidence. Say how many tasks and runs the interval covers, and read a wide interval as a request for more runs rather than as a failing agent.
+
 ## Preserve these invariants
 
 - Diverse cluster representatives and related-example suggestions are for discovery, never prevalence estimates.
@@ -67,6 +71,7 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 - Use expert critiques as judge examples; they must be specific enough for a new teammate to understand the verdict.
 - Draw judge examples from the train split only, and never from dev or test records.
 - Require both true-pass rate and true-fail rate. Inspect per-class precision and recall, not raw agreement alone.
+- Quote rates with their confidence interval and the number of items behind it, and cluster repeated samples of one item instead of counting them as independent observations.
 - Treat rubric criterion scores as diagnostics. Gate releases on a binary judge validated against held-out human labels.
 - Do not claim review, validation, or production readiness that did not happen.
 - Re-run expert alignment after material model, prompt, tool, or policy changes.

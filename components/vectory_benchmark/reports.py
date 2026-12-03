@@ -9,7 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from components.vectory_benchmark.reliability import reliability_summary, task_reliability_rows
+from components.intervals import format_interval
+from components.vectory_benchmark.reliability import (
+    pass_rate_interval,
+    reliability_summary,
+    task_reliability_rows,
+)
 from components.vectory_benchmark.schemas import (
     AgentRun,
     BenchmarkSuite,
@@ -283,6 +288,8 @@ def write_report_bundle(
     _write_json(output_dir / "scores.json", score_data)
     _write_json(output_dir / "leaderboard.json", leaderboard_rows)
     _write_json(output_dir / "task_reliability.json", reliability_data)
+    if scores:
+        _write_json(output_dir / "pass_rate.json", pass_rate_interval(scores).model_dump())
     _write_json(output_dir / "pathologies.json", pathology_data)
     _write_json(output_dir / "claim_evidence_table.json", claim_data)
     _write_json(output_dir / "checkpoints.json", checkpoint_data)
@@ -350,7 +357,14 @@ def _render_html_report(
     gate: GateResult | None,
 ) -> str:
     mean_score = sum(score.vectory_score for score in scores) / len(scores) if scores else 0.0
-    passed = sum(1 for score in scores if score.passed)
+    pass_rate_value = "n/a"
+    pass_rate_label = "no runs scored"
+    if scores:
+        pass_rate = pass_rate_interval(scores)
+        pass_rate_value = f"{pass_rate.point:.1%}"
+        pass_rate_label = (
+            f"{format_interval(pass_rate)} clustered on {pass_rate.clusters} task(s)"
+        )
     gate_label = "not evaluated"
     if gate is not None:
         gate_label = "passed" if gate.passed else "failed"
@@ -400,7 +414,8 @@ def _render_html_report(
   <p class="muted">{html.escape(suite.description)}</p>
   <div class="grid">
     <div class="card"><div class="muted">Runs scored</div><div class="value">{len(scores)}</div></div>
-    <div class="card"><div class="muted">Pass@1</div><div class="value">{(passed / len(scores)) if scores else 0:.1%}</div></div>
+    <div class="card"><div class="muted">Pass@1</div><div class="value">{pass_rate_value}</div>
+      <div class="muted">{html.escape(pass_rate_label)}</div></div>
     <div class="card"><div class="muted">Mean score</div><div class="value">{mean_score:.3f}</div></div>
     <div class="card"><div class="muted">Gate</div><div class="value">{html.escape(gate_label)}</div></div>
     {reliability_cards}
@@ -416,7 +431,7 @@ def _render_html_report(
   <h2>Checkpoints</h2>
   {_html_table(checkpoint_data[:50]) if checkpoint_data else '<p class="muted">No checkpoint events submitted.</p>'}
   <h2>Artifacts</h2>
-  <p class="muted">This bundle includes <code>scores.json</code>, <code>leaderboard.json</code>, <code>task_reliability.json</code>, <code>pathologies.json</code>, <code>claim_evidence_table.json</code>, <code>checkpoints.json</code>, and <code>benchmark_card.json</code>.</p>
+  <p class="muted">This bundle includes <code>scores.json</code>, <code>leaderboard.json</code>, <code>task_reliability.json</code>, <code>pass_rate.json</code>, <code>pathologies.json</code>, <code>claim_evidence_table.json</code>, <code>checkpoints.json</code>, and <code>benchmark_card.json</code>.</p>
 </main>
 </body>
 </html>
