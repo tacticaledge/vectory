@@ -149,6 +149,215 @@ def test_split_and_validate_judge_gate(tmp_path):
     assert report_payload["provenance"]["verified"] is True
     assert report_payload["provenance"]["excluded_prediction_field"] == "judge_label"
     assert "judge_label" not in report_payload["provenance"]["verified_fields"]
+    clustered = report_payload["clustered_intervals_95"]
+    assert clustered["item_column"] is None
+    assert clustered["agreement"]["method"] == "wilson"
+    assert clustered["agreement"]["point"] == 1.0
+
+
+def test_validate_judge_clusters_repeated_samples_of_one_item(tmp_path, capsys):
+    labels = tmp_path / "labels.jsonl"
+    # Two judged samples per item, so item-level resampling has something to cluster.
+    write_jsonl(
+        labels,
+        [
+            {
+                "id": index,
+                "item_id": f"item-{index // 2}",
+                "human_label": "Pass" if index % 4 < 2 else "Fail",
+                "judge_label": "preliminary",
+            }
+            for index in range(40)
+        ],
+    )
+    split_dir = tmp_path / "splits"
+    assert main(
+        [
+            "split-labels",
+            str(labels),
+            "--label-column",
+            "human_label",
+            "--judge-column",
+            "judge_label",
+            "--out",
+            str(split_dir),
+        ]
+    ) == 0
+    test_path = split_dir / "test.jsonl"
+    test_records = [json.loads(line) for line in test_path.read_text().splitlines()]
+    for record in test_records:
+        record["judge_label"] = record["human_label"]
+    # One disagreement keeps agreement below 1.0 so the interval has width.
+    test_records[0]["judge_label"] = (
+        "Fail" if test_records[0]["human_label"] == "Pass" else "Pass"
+    )
+    write_jsonl(test_path, test_records)
+
+    report = tmp_path / "validation.json"
+    assert main(
+        [
+            "validate-judge",
+            str(test_path),
+            "--human-column",
+            "human_label",
+            "--judge-column",
+            "judge_label",
+            "--item-column",
+            "item_id",
+            "--split-manifest",
+            str(split_dir / "split_manifest.json"),
+            "--bootstrap-iterations",
+            "200",
+            "--out",
+            str(report),
+        ]
+    ) == 0
+    clustered = json.loads(report.read_text(encoding="utf-8"))["clustered_intervals_95"]
+    output = capsys.readouterr().out
+
+    assert clustered["item_column"] == "item_id"
+    assert clustered["items"] < clustered["agreement"]["observations"]
+    assert clustered["agreement"]["clusters"] == clustered["items"]
+    assert clustered["agreement"]["resamples"] == 200
+    assert clustered["agreement"]["low"] < clustered["agreement"]["point"]
+    assert "Agreement: " in output
+    assert f"over {clustered['items']} item(s)" in output
+
+
+def test_validate_judge_requires_the_named_item_column(tmp_path):
+    labels = tmp_path / "labels.jsonl"
+    write_jsonl(
+        labels,
+        [
+            {
+                "id": index,
+                "human_label": "Pass" if index % 2 == 0 else "Fail",
+                "judge_label": "preliminary",
+            }
+            for index in range(12)
+        ],
+    )
+    split_dir = tmp_path / "splits"
+    assert main(
+        [
+            "split-labels",
+            str(labels),
+            "--label-column",
+            "human_label",
+            "--judge-column",
+            "judge_label",
+            "--out",
+            str(split_dir),
+        ]
+    ) == 0
+    test_path = split_dir / "test.jsonl"
+    test_records = [json.loads(line) for line in test_path.read_text().splitlines()]
+    for record in test_records:
+        record["judge_label"] = record["human_label"]
+    write_jsonl(test_path, test_records)
+
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "validate-judge",
+                str(test_path),
+                "--human-column",
+                "human_label",
+                "--judge-column",
+                "judge_label",
+                "--item-column",
+                "missing_item",
+                "--split-manifest",
+                str(split_dir / "split_manifest.json"),
+            ]
+        )
+
+
+def _item_column_test_split(tmp_path, item_ids):
+    """Write a verified test split whose item column holds the given identifiers."""
+
+    labels = tmp_path / "labels.jsonl"
+    write_jsonl(
+        labels,
+        [
+            {
+                "id": index,
+                "item_id": item_ids[index % len(item_ids)],
+                "human_label": "Pass" if index % 2 == 0 else "Fail",
+                "judge_label": "preliminary",
+            }
+            for index in range(12)
+        ],
+    )
+    split_dir = tmp_path / "splits"
+    assert main(
+        [
+            "split-labels",
+            str(labels),
+            "--label-column",
+            "human_label",
+            "--judge-column",
+            "judge_label",
+            "--out",
+            str(split_dir),
+        ]
+    ) == 0
+    test_path = split_dir / "test.jsonl"
+    test_records = [json.loads(line) for line in test_path.read_text().splitlines()]
+    for record in test_records:
+        record["judge_label"] = record["human_label"]
+    write_jsonl(test_path, test_records)
+    return test_path, split_dir / "split_manifest.json"
+
+
+@pytest.mark.parametrize("item_ids", [[None, None], ["", "  "], [["a"], ["b"]]])
+def test_validate_judge_rejects_item_ids_that_name_no_item(tmp_path, capsys, item_ids):
+    # A null, blank, or non-scalar identifier would pool unrelated rows into one
+    # cluster, so the run stops instead of reporting a misleading interval.
+    test_path, manifest = _item_column_test_split(tmp_path, item_ids)
+
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "validate-judge",
+                str(test_path),
+                "--human-column",
+                "human_label",
+                "--judge-column",
+                "judge_label",
+                "--item-column",
+                "item_id",
+                "--split-manifest",
+                str(manifest),
+            ]
+        )
+
+    assert "non-scalar identifier" in capsys.readouterr().err
+
+
+def test_validate_judge_rejects_nonpositive_bootstrap_iterations(tmp_path, capsys):
+    # The same option must behave the same whether or not items repeat.
+    test_path, manifest = _item_column_test_split(tmp_path, ["item-a", "item-b"])
+
+    for arguments in ([], ["--item-column", "item_id"]):
+        with pytest.raises(SystemExit):
+            main(
+                [
+                    "validate-judge",
+                    str(test_path),
+                    "--human-column",
+                    "human_label",
+                    "--judge-column",
+                    "judge_label",
+                    "--split-manifest",
+                    str(manifest),
+                    "--bootstrap-iterations",
+                    "0",
+                    *arguments,
+                ]
+            )
+
+        assert "Bootstrap iterations must be positive" in capsys.readouterr().err
 
 
 def _text_split_fixture(tmp_path):

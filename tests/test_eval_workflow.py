@@ -10,6 +10,7 @@ import pytest
 
 from components.eval_workflow import (
     EvaluatorDefinition,
+    agreement_intervals,
     bootstrap_metric_intervals,
     build_evaluator_definition,
     build_review_bundle,
@@ -473,6 +474,64 @@ def test_bootstrap_intervals_are_bounded():
     intervals = bootstrap_metric_intervals(labels, labels, iterations=100, seed=3)
 
     assert intervals == {"tpr": [1.0, 1.0], "tnr": [1.0, 1.0]}
+
+
+def test_agreement_intervals_use_wilson_for_one_row_per_item():
+    human = ["Pass"] * 10 + ["Fail"] * 10
+    judge = ["Pass"] * 8 + ["Fail"] * 2 + ["Fail"] * 9 + ["Pass"]
+
+    intervals = agreement_intervals(human, judge)
+
+    assert intervals["items"] == 20
+    assert intervals["agreement"]["method"] == "wilson"
+    assert intervals["agreement"]["point"] == pytest.approx(0.85)
+    assert intervals["tpr"]["point"] == pytest.approx(0.8)
+    assert intervals["tnr"]["point"] == pytest.approx(0.9)
+    assert 0.0 < intervals["tpr"]["low"] < 0.8 < intervals["tpr"]["high"] < 1.0
+    assert intervals["agreement"]["resamples"] == 0
+
+
+def test_agreement_intervals_widen_when_items_repeat():
+    # Five judged samples per item, all agreeing within an item.
+    human = ["Pass"] * 25 + ["Fail"] * 25
+    judge = ["Pass"] * 20 + ["Fail"] * 5 + ["Fail"] * 20 + ["Pass"] * 5
+    item_ids = [f"item-{index // 5}" for index in range(50)]
+
+    clustered = agreement_intervals(human, judge, item_ids=item_ids, resamples=1000, seed=5)
+    rows = agreement_intervals(human, judge, resamples=1000, seed=5)
+    width = clustered["agreement"]["high"] - clustered["agreement"]["low"]
+    row_width = rows["agreement"]["high"] - rows["agreement"]["low"]
+
+    assert clustered["items"] == 10
+    assert clustered["agreement"]["clusters"] == 10
+    assert clustered["agreement"]["observations"] == 50
+    assert clustered["agreement"]["point"] == pytest.approx(rows["agreement"]["point"])
+    assert width > row_width
+    assert clustered["tpr"]["clusters"] == 5
+
+
+def test_agreement_intervals_keep_mixed_type_item_ids_apart():
+    # An item column read from JSON may mix integers and strings; 1 and "1" name
+    # different items and must stay in separate clusters.
+    human = ["Pass", "Pass", "Fail", "Fail"]
+    judge = ["Pass", "Fail", "Fail", "Pass"]
+    item_ids = [1, "1", 2, "2"]
+
+    intervals = agreement_intervals(human, judge, item_ids=item_ids)
+
+    assert intervals["items"] == 4
+    assert intervals["agreement"]["clusters"] == 4
+    assert intervals["agreement"]["method"] == "wilson"
+    assert intervals["agreement"] == agreement_intervals(human, judge)["agreement"]
+
+
+def test_agreement_intervals_reject_mismatched_inputs():
+    with pytest.raises(ValueError):
+        agreement_intervals(["Pass"], ["Pass", "Fail"])
+    with pytest.raises(ValueError):
+        agreement_intervals([], [])
+    with pytest.raises(ValueError):
+        agreement_intervals(["Pass", "Fail"], ["Pass", "Fail"], item_ids=["a"])
 
 
 def test_corrected_success_rate_matches_rogan_gladen():

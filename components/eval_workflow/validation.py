@@ -7,6 +7,14 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
+from components.intervals import (
+    DEFAULT_CONFIDENCE,
+    DEFAULT_RESAMPLES,
+    DEFAULT_SEED,
+    count_clusters,
+    rate_interval,
+)
+
 
 _PASS_LABELS = {"pass", "passed", "true", "1", "yes", "good", "positive"}
 _FAIL_LABELS = {"fail", "failed", "false", "0", "no", "bad", "negative"}
@@ -118,6 +126,60 @@ def bootstrap_metric_intervals(
             else None
         )
         for metric, values in (("tpr", measurements["tpr"]), ("tnr", measurements["tnr"]))
+    }
+
+
+def agreement_intervals(
+    human_labels: Sequence[Any],
+    evaluator_labels: Sequence[Any],
+    *,
+    item_ids: Sequence[Any] | None = None,
+    confidence: float = DEFAULT_CONFIDENCE,
+    resamples: int = DEFAULT_RESAMPLES,
+    seed: int = DEFAULT_SEED,
+) -> dict[str, Any]:
+    """Intervals for judge-human agreement, TPR, and TNR, clustered by item.
+
+    ``item_ids`` names the item each labeled row belongs to, so k repeated samples
+    of one item are resampled together instead of counting as k independent
+    observations. With one row per item each rate gets the closed-form Wilson
+    interval, which needs no resampling. A rate whose rows all belong to one item
+    reports the full [0, 1] range instead of a collapsed bootstrap interval.
+    """
+    if len(human_labels) != len(evaluator_labels):
+        raise ValueError("Human and evaluator label counts must match")
+    if not human_labels:
+        raise ValueError("At least one labeled example is required")
+    if item_ids is not None and len(item_ids) != len(human_labels):
+        raise ValueError("Item ids and labels must have the same length")
+    human = [normalize_binary_label(value) for value in human_labels]
+    predicted = [normalize_binary_label(value) for value in evaluator_labels]
+    items = list(item_ids) if item_ids is not None else None
+
+    def interval(rows: list[int], outcome: str) -> dict[str, Any] | None:
+        if not rows:
+            return None
+        return rate_interval(
+            [predicted[row] == outcome for row in rows],
+            item_ids=[items[row] for row in rows] if items is not None else None,
+            confidence=confidence,
+            resamples=resamples,
+            seed=seed,
+        ).model_dump()
+
+    all_rows = list(range(len(human)))
+    agreement = rate_interval(
+        [predicted[row] == human[row] for row in all_rows],
+        item_ids=items,
+        confidence=confidence,
+        resamples=resamples,
+        seed=seed,
+    ).model_dump()
+    return {
+        "items": count_clusters(items) if items is not None else len(human),
+        "agreement": agreement,
+        "tpr": interval([row for row in all_rows if human[row] == "Pass"], "Pass"),
+        "tnr": interval([row for row in all_rows if human[row] == "Fail"], "Fail"),
     }
 
 
