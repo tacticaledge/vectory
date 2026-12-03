@@ -7,6 +7,13 @@ from math import comb
 from statistics import mean
 from typing import Any, Iterable
 
+from components.intervals import (
+    DEFAULT_CONFIDENCE,
+    DEFAULT_RESAMPLES,
+    DEFAULT_SEED,
+    ConfidenceInterval,
+    rate_interval,
+)
 from components.vectory_benchmark.schemas import RunScore
 
 
@@ -85,6 +92,31 @@ def task_reliability_rows(scores: list[RunScore], *, k: int | None = None) -> li
         )
     rows.sort(key=lambda row: (row["agent"], row["model"], row["task_id"]))
     return rows
+
+
+def pass_rate_interval(
+    scores: list[RunScore],
+    *,
+    confidence: float = DEFAULT_CONFIDENCE,
+    resamples: int = DEFAULT_RESAMPLES,
+    seed: int = DEFAULT_SEED,
+) -> ConfidenceInterval:
+    """Pass@1 with a confidence interval clustered on `task_id`.
+
+    Repeated runs of one task are correlated, so the task travels as one unit in
+    every resample instead of counting as that many independent observations. A
+    submission with a single run per task gets the closed-form Wilson interval.
+    """
+
+    if not scores:
+        raise ValueError("At least one scored run is required")
+    return rate_interval(
+        [score.passed for score in scores],
+        item_ids=[score.task_id for score in scores],
+        confidence=confidence,
+        resamples=resamples,
+        seed=seed,
+    )
 
 
 def reliability_summary(scores: list[RunScore], *, k: int | None = None) -> dict[str, Any]:

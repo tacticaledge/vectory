@@ -14,9 +14,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 try:
+    from components.intervals import format_interval
     from components.vectory_benchmark import (
         build_leaderboard,
         load_suite,
+        pass_rate_interval,
         reliability_summary,
         score_submission,
     )
@@ -45,7 +47,6 @@ def _write_json(path: Path, payload) -> None:
 
 def _print_summary(scores, leaderboard) -> None:
     total = len(scores)
-    passed = sum(1 for score in scores if score.passed)
     mean_score = sum(score.vectory_score for score in scores) / total if total else 0.0
     pathology_counts = Counter(
         finding.code
@@ -55,7 +56,12 @@ def _print_summary(scores, leaderboard) -> None:
 
     print("VectoryBenchmark")
     print(f"Runs scored: {total}")
-    print(f"Pass@1: {passed / total:.1%}" if total else "Pass@1: n/a")
+    if total:
+        pass_rate = pass_rate_interval(scores)
+        print(f"Pass@1: {format_interval(pass_rate)}")
+        print(f"Pass@1 interval: {pass_rate.method}, clustered on {pass_rate.clusters} task(s)")
+    else:
+        print("Pass@1: n/a")
     print(f"Mean Vectory Score: {mean_score:.3f}")
 
     reliability = reliability_summary(scores)
