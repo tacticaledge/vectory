@@ -218,7 +218,7 @@ interval.clusters           # agent/model/task executions behind the estimate
 interval.observations       # runs behind the estimate
 ```
 
-Submissions with a single run per task execution need no resampling: the rate gets the closed-form Wilson score interval, whose bounds stay inside `[0, 1]` even when every run passed or every run failed. Otherwise the default is a bias-corrected and accelerated (BCa) bootstrap over 2000 resamples, with `percentile` and `basic` also available. `components/intervals.py` exposes the same helpers for any rate or metric mean:
+Submissions with a single run per task execution need no resampling: the rate gets the closed-form Wilson score interval, whose bounds stay inside `[0, 1]` even when every run passed or every run failed. A submission of repeated runs of one single task execution has only one cluster to resample, so it reports the full `[0.000, 1.000]` range with the method `single_cluster` rather than a zero-width interval; submit more task executions to narrow it. Otherwise the default is a bias-corrected and accelerated (BCa) bootstrap over 2000 resamples, with `percentile` and `basic` also available. `components/intervals.py` exposes the same helpers for any rate or metric mean:
 
 ```python
 from components.intervals import cluster_bootstrap, mean_interval, rate_interval, wilson_interval

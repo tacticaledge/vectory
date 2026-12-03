@@ -165,7 +165,9 @@ vectory validate-judge judge-splits/test.jsonl \
   --split-manifest judge-splits/split_manifest.json
 ```
 
-Repeated samples of one item are correlated, so Vectory then resamples whole items rather than rows: each bootstrap draw takes as many items as were observed, with replacement, and carries all of that item's rows along. Row-level resampling would treat `k` correlated samples as `k` independent observations and report an interval that is too narrow. The default method is a bias-corrected and accelerated (BCa) bootstrap; `--bootstrap-iterations` sets the resample count and `--seed` makes the bounds reproducible. Each interval records the method, the item count, the row count, and the resample count, so a reader can tell a narrow interval backed by many items from a narrow interval backed by repetition.
+Repeated samples of one item are correlated, so Vectory then resamples whole items rather than rows: each bootstrap draw takes as many items as were observed, with replacement, and carries all of that item's rows along. Row-level resampling would treat `k` correlated samples as `k` independent observations and report an interval that is too narrow. The default method is a bias-corrected and accelerated (BCa) bootstrap; `--bootstrap-iterations` sets the resample count, must be positive, and `--seed` makes the bounds reproducible. Each interval records the method, the item count, the row count, and the resample count, so a reader can tell a narrow interval backed by many items from a narrow interval backed by repetition.
+
+Every row needs an identifier the column can cluster on. A null, blank, or non-scalar value is refused rather than pooled, because rows that share a missing identifier are not samples of the same item. When all the rows behind a rate belong to one item, the rate is reported as `0.750 [0.000, 1.000] (95%)` with the method `single_cluster`: one item cannot show how the rate varies between items, and a collapsed interval would read as certainty. Judge more items to narrow it.
 
 ## Estimate the true pass rate
 

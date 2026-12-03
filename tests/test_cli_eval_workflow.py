@@ -273,6 +273,93 @@ def test_validate_judge_requires_the_named_item_column(tmp_path):
         )
 
 
+def _item_column_test_split(tmp_path, item_ids):
+    """Write a verified test split whose item column holds the given identifiers."""
+
+    labels = tmp_path / "labels.jsonl"
+    write_jsonl(
+        labels,
+        [
+            {
+                "id": index,
+                "item_id": item_ids[index % len(item_ids)],
+                "human_label": "Pass" if index % 2 == 0 else "Fail",
+                "judge_label": "preliminary",
+            }
+            for index in range(12)
+        ],
+    )
+    split_dir = tmp_path / "splits"
+    assert main(
+        [
+            "split-labels",
+            str(labels),
+            "--label-column",
+            "human_label",
+            "--judge-column",
+            "judge_label",
+            "--out",
+            str(split_dir),
+        ]
+    ) == 0
+    test_path = split_dir / "test.jsonl"
+    test_records = [json.loads(line) for line in test_path.read_text().splitlines()]
+    for record in test_records:
+        record["judge_label"] = record["human_label"]
+    write_jsonl(test_path, test_records)
+    return test_path, split_dir / "split_manifest.json"
+
+
+@pytest.mark.parametrize("item_ids", [[None, None], ["", "  "], [["a"], ["b"]]])
+def test_validate_judge_rejects_item_ids_that_name_no_item(tmp_path, capsys, item_ids):
+    # A null, blank, or non-scalar identifier would pool unrelated rows into one
+    # cluster, so the run stops instead of reporting a misleading interval.
+    test_path, manifest = _item_column_test_split(tmp_path, item_ids)
+
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "validate-judge",
+                str(test_path),
+                "--human-column",
+                "human_label",
+                "--judge-column",
+                "judge_label",
+                "--item-column",
+                "item_id",
+                "--split-manifest",
+                str(manifest),
+            ]
+        )
+
+    assert "non-scalar identifier" in capsys.readouterr().err
+
+
+def test_validate_judge_rejects_nonpositive_bootstrap_iterations(tmp_path, capsys):
+    # The same option must behave the same whether or not items repeat.
+    test_path, manifest = _item_column_test_split(tmp_path, ["item-a", "item-b"])
+
+    for arguments in ([], ["--item-column", "item_id"]):
+        with pytest.raises(SystemExit):
+            main(
+                [
+                    "validate-judge",
+                    str(test_path),
+                    "--human-column",
+                    "human_label",
+                    "--judge-column",
+                    "judge_label",
+                    "--split-manifest",
+                    str(manifest),
+                    "--bootstrap-iterations",
+                    "0",
+                    *arguments,
+                ]
+            )
+
+        assert "Bootstrap iterations must be positive" in capsys.readouterr().err
+
+
 def _text_split_fixture(tmp_path):
     labels = tmp_path / "labels.jsonl"
     write_jsonl(

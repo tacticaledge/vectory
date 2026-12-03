@@ -358,14 +358,30 @@ def test_leaderboard_keeps_robust_pass_at_5_without_repeated_runs():
 
 
 def test_cli_summary_prints_the_pass_rate_with_its_interval(capsys):
-    scores = _repeated_scores([True, True, True, False])
+    scores = _repeated_scores([True, True], task_id="coding.repeat_a")
+    scores += _repeated_scores([True, False], task_id="coding.repeat_b")
 
     _load_runner_module()._print_summary(scores, pd.DataFrame())
     output = capsys.readouterr().out
 
     assert "Pass@1: 0.750 [" in output
     assert "] (95%)" in output
-    assert "Pass@1 interval: bca, clustered on 1 task execution(s)" in output
+    assert "Pass@1 interval: bca, clustered on 2 task execution(s)" in output
+
+
+def test_pass_rate_interval_refuses_to_narrow_one_task_execution():
+    # Repeated runs of one task say nothing about how the rate varies between
+    # tasks, so resampling that single cluster must not report certainty.
+    scores = _repeated_scores([True, True, True, False])
+
+    interval = pass_rate_interval(scores)
+
+    assert interval.clusters == 1
+    assert interval.observations == 4
+    assert interval.point == pytest.approx(0.75)
+    assert interval.method == "single_cluster"
+    assert (interval.low, interval.high) == (0.0, 1.0)
+    assert interval.resamples == 0
 
 
 def test_pass_rate_interval_uses_wilson_without_repeated_runs():

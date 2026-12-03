@@ -172,6 +172,26 @@ def test_rate_interval_keeps_bounds_inside_zero_and_one():
     assert 0.0 <= basic.low <= basic.point <= basic.high <= 1.0
 
 
+def test_rate_interval_reports_the_full_range_for_a_single_item():
+    # Four correlated rows of one item: every resample would return that same item,
+    # so a bootstrap would report a zero-width 95% interval.
+    single = rate_interval([True, True, True, False], item_ids=["a"] * 4)
+
+    assert single.method == "single_cluster"
+    assert single.point == pytest.approx(0.75)
+    assert (single.low, single.high) == (0.0, 1.0)
+    assert single.clusters == 1
+    assert single.observations == 4
+    assert single.resamples == 0
+
+
+def test_single_cluster_bootstrap_is_rejected():
+    with pytest.raises(ValueError):
+        cluster_bootstrap([[1.0, 0.0, 1.0]])
+    with pytest.raises(ValueError):
+        mean_interval([0.2, 0.9, 0.5], item_ids=["a", "a", "a"])
+
+
 def test_mean_interval_brackets_a_metric_mean():
     values = [0.2, 0.4, 0.6, 0.8, 0.9, 0.3, 0.5, 0.7]
 

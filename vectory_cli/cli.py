@@ -175,6 +175,32 @@ def _write_jsonl(path: Path, records: list[dict]) -> None:
     save_jsonl_records(path, records)
 
 
+def _clustering_item_ids(records: list[dict], column: str | None) -> list | None:
+    """Item identifiers to cluster rows on, rejecting values that name no item.
+
+    A null, blank, or non-scalar value would collapse every row carrying it into one
+    cluster of unrelated observations, so the column is refused instead of silently
+    merging rows. Missing CSV cells arrive as NaN, which is also not an identifier.
+    """
+
+    if not column:
+        return None
+    item_ids = [record[column] for record in records]
+    unusable = sum(
+        1
+        for value in item_ids
+        if not isinstance(value, (str, int, float))
+        or (isinstance(value, float) and value != value)
+        or (isinstance(value, str) and not value.strip())
+    )
+    if unusable:
+        raise ValueError(
+            f"Item column '{column}' has {unusable} row(s) with a missing, blank, or "
+            "non-scalar identifier; every row needs an item id to cluster on"
+        )
+    return item_ids
+
+
 def _records_sha256(records: list[dict], fields: list[str] | None = None) -> str:
     projected = records
     if fields is not None:
@@ -527,6 +553,8 @@ def run_validate_judge(args: argparse.Namespace) -> int:
         raise ValueError("TPR and TNR thresholds must be between 0 and 1")
     if args.human_column == args.judge_column:
         raise ValueError("Human and judge label columns must be different")
+    if args.bootstrap_iterations <= 0:
+        raise ValueError("Bootstrap iterations must be positive")
     records = _load_records(args.dataset)
     provenance = _verify_test_split_provenance(
         args.dataset,
@@ -556,9 +584,7 @@ def run_validate_judge(args: argparse.Namespace) -> int:
     clustered = agreement_intervals(
         human_labels,
         judge_labels,
-        item_ids=(
-            [record[args.item_column] for record in records] if args.item_column else None
-        ),
+        item_ids=_clustering_item_ids(records, args.item_column),
         resamples=args.bootstrap_iterations,
         seed=args.seed,
     )
@@ -1092,7 +1118,12 @@ def build_parser() -> argparse.ArgumentParser:
             "agreement, TPR, and TNR intervals."
         ),
     )
-    validate_parser.add_argument("--bootstrap-iterations", type=int, default=2000)
+    validate_parser.add_argument(
+        "--bootstrap-iterations",
+        type=int,
+        default=2000,
+        help="Resamples behind each interval. Must be positive. Default: 2000.",
+    )
     validate_parser.add_argument("--seed", type=int, default=42)
     validate_parser.add_argument("--out", type=Path, help="Optional JSON validation report path.")
     validate_parser.add_argument("--evaluator", type=Path, help="Optional evaluator JSON whose status should be updated.")

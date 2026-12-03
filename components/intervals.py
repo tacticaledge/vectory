@@ -21,6 +21,11 @@ Binary rates with a single sample per item need no resampling: the closed-form
 Wilson score interval is the default there, and its bounds stay inside [0, 1] even
 for 0 of n and n of n successes.
 
+Resampling needs at least two clusters to say anything: with one item every
+resample repeats that item and the bounds collapse onto the point estimate. A rate
+observed on a single item therefore reports the full [0, 1] range instead of a
+zero-width interval dressed up as a 95% one.
+
 Everything here is offline and uses only the standard library, so two runs with the
 same seed produce identical bounds.
 """
@@ -209,9 +214,18 @@ def cluster_bootstrap(
     many clusters as were observed, with replacement, and pools their observations
     before applying `statistic`, which defaults to the mean. One observation per
     cluster gives the naive row-level bootstrap.
+
+    At least two non-empty clusters are required: resampling one cluster returns
+    that same cluster every time, so the bounds would collapse onto the point
+    estimate and claim certainty the single item cannot support.
     """
 
     groups = _non_empty_clusters(clusters)
+    if len(groups) < 2:
+        raise ValueError(
+            "Cluster bootstrap requires at least two non-empty clusters; "
+            "one cluster cannot show sampling uncertainty"
+        )
     if method not in METHODS:
         raise ValueError(f"Unknown interval method: {method}. Choose from {', '.join(METHODS)}")
     if resamples < 1:
@@ -308,7 +322,9 @@ def rate_interval(
 
     `outcomes` holds one truthy or falsy result per row. `item_ids` names the item
     each row belongs to; rows sharing an id are resampled together. With one row
-    per item the rate gets the closed-form Wilson interval and no resampling.
+    per item the rate gets the closed-form Wilson interval and no resampling. With
+    repeated rows of a single item there is nothing to resample, so the rate gets
+    the uninformative [0, 1] interval under the method name `single_cluster`.
     """
 
     if len(outcomes) < 1:
@@ -317,6 +333,21 @@ def rate_interval(
     groups = _grouped_by_item(successes, item_ids)
     if all(len(group) == 1 for group in groups):
         return wilson_interval(int(sum(successes)), len(successes), confidence=confidence)
+    if len(groups) == 1:
+        # Repeated rows of one item carry no evidence about how the rate varies
+        # between items, so the only honest bounds are the whole range. Reporting
+        # the collapsed bootstrap bounds would read as certainty instead.
+        _two_sided_z(confidence)  # Reject an out-of-range confidence level.
+        return ConfidenceInterval(
+            point=fmean(groups[0]),
+            low=0.0,
+            high=1.0,
+            confidence=confidence,
+            method="single_cluster",
+            clusters=1,
+            observations=len(groups[0]),
+            resamples=0,
+        )
     interval = cluster_bootstrap(
         groups, confidence=confidence, resamples=resamples, seed=seed, method=method
     )
@@ -335,7 +366,11 @@ def mean_interval(
     seed: int = DEFAULT_SEED,
     method: str = "bca",
 ) -> ConfidenceInterval:
-    """Interval for a metric mean, clustered by item when rows repeat an item."""
+    """Interval for a metric mean, clustered by item when rows repeat an item.
+
+    A mean has no natural bounds to fall back on, so rows from a single item are
+    rejected rather than reported with a collapsed interval.
+    """
 
     if len(values) < 1:
         raise ValueError("At least one value is required")
