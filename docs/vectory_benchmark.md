@@ -373,7 +373,7 @@ The bundle contains:
 - `scores.json` and `scores.csv`: per-run score dimensions and trajectory metrics.
 - `leaderboard.json`: aggregate leaderboard rows, including `pass_at_k` and `pass_hat_k`.
 - `task_reliability.json` and `.csv`: per-task trials, successes, `pass@k`, and `pass^k`.
-- `pass_rate.json`: Pass@1 with its 95% confidence interval, the interval method, and the task-execution and run counts behind it. Written only when the submission scored at least one run, and the report's artifact list names it only then.
+- `pass_rate.json`: Pass@1 with its 95% confidence interval, the interval method, and the task-execution and run counts behind it. Written only when the submission scored at least one run, and the report's artifact list names it only then. Writing a bundle with no scored runs into a reused directory deletes any `pass_rate.json` left by an earlier run, so the file never outlives the interval it describes.
 - `pathologies.json` and `pathologies.csv`: detected failure modes with evidence and recommendations.
 - `claim_evidence_table.json` and `.csv`: claim-to-evidence and claim-to-obligation mapping.
 - `checkpoints.json` and `.csv`: submitted checkpoint events for progress curves.
