@@ -290,6 +290,10 @@ def write_report_bundle(
     _write_json(output_dir / "task_reliability.json", reliability_data)
     if scores:
         _write_json(output_dir / "pass_rate.json", pass_rate_interval(scores).model_dump())
+    else:
+        # A reused output directory would otherwise keep the interval of an earlier
+        # run next to the artifacts of this empty one.
+        (output_dir / "pass_rate.json").unlink(missing_ok=True)
     _write_json(output_dir / "pathologies.json", pathology_data)
     _write_json(output_dir / "claim_evidence_table.json", claim_data)
     _write_json(output_dir / "checkpoints.json", checkpoint_data)

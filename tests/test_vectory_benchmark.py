@@ -702,6 +702,34 @@ def test_report_bundle_without_scores_lists_only_written_artifacts(tmp_path):
     assert "no runs scored" in report
 
 
+def test_report_bundle_rerun_without_scores_drops_stale_pass_rate(tmp_path):
+    suite = load_suite()
+    scores = _repeated_scores([True, False, True])
+
+    write_report_bundle(
+        tmp_path,
+        suite=suite,
+        tasks=suite.tasks,
+        runs=[],
+        scores=scores,
+        leaderboard_rows=build_leaderboard(scores).to_dict(orient="records"),
+    )
+
+    assert (tmp_path / "pass_rate.json").is_file()
+
+    write_report_bundle(
+        tmp_path,
+        suite=suite,
+        tasks=suite.tasks,
+        runs=[],
+        scores=[],
+        leaderboard_rows=[],
+    )
+
+    assert not (tmp_path / "pass_rate.json").exists()
+    assert "pass_rate.json" not in (tmp_path / "index.html").read_text()
+
+
 def test_mixed_submission_leaderboard_json_is_strict(tmp_path):
     suite = load_suite()
     scores = _repeated_scores([True, False], agent="RepeatAgent")
