@@ -261,6 +261,27 @@ def cluster_bootstrap(
     )
 
 
+def cluster_key(item_id: Any) -> tuple[str, Any]:
+    """Grouping key for one item identifier, keyed by type as well as value.
+
+    JSON and CSV sources can mix types in one column, so the integer `1` and the
+    string `"1"` name different items and must not collapse into one cluster. An
+    unhashable identifier such as a list falls back to its text form.
+    """
+
+    try:
+        hash(item_id)
+    except TypeError:
+        return (type(item_id).__name__, repr(item_id))
+    return (type(item_id).__name__, item_id)
+
+
+def count_clusters(item_ids: Iterable[Any]) -> int:
+    """Number of distinct items in a sequence of identifiers."""
+
+    return len({cluster_key(item_id) for item_id in item_ids})
+
+
 def _grouped_by_item(
     values: Sequence[float], item_ids: Sequence[Any] | None
 ) -> list[list[float]]:
@@ -268,9 +289,9 @@ def _grouped_by_item(
         return [[value] for value in values]
     if len(item_ids) != len(values):
         raise ValueError("Item ids and observations must have the same length")
-    groups: dict[str, list[float]] = {}
+    groups: dict[tuple[str, Any], list[float]] = {}
     for item_id, value in zip(item_ids, values):
-        groups.setdefault(str(item_id), []).append(value)
+        groups.setdefault(cluster_key(item_id), []).append(value)
     return list(groups.values())
 
 

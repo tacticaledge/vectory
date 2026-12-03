@@ -11,6 +11,8 @@ import pytest
 from components.intervals import (
     bca_quantiles,
     cluster_bootstrap,
+    cluster_key,
+    count_clusters,
     format_interval,
     mean_interval,
     rate_interval,
@@ -136,6 +138,27 @@ def test_rate_interval_clusters_repeated_samples_of_one_item():
     assert clustered.point == pytest.approx(pooled.point)
     # Treating 30 correlated rows as independent understates the uncertainty.
     assert clustered.width > pooled.width
+
+
+def test_rate_interval_keeps_mixed_type_item_ids_in_separate_clusters():
+    # A JSON column may hold the integer 1 in one row and the string "1" in
+    # another; those name different items and must not collapse into one cluster.
+    outcomes = [True, False, True, False]
+
+    mixed = rate_interval(outcomes, item_ids=[1, "1", 2, "2"])
+    unique = rate_interval(outcomes, item_ids=["a", "b", "c", "d"])
+
+    assert count_clusters([1, "1", 2, "2"]) == 4
+    assert mixed.clusters == 4
+    assert mixed.method == "wilson"
+    assert mixed.model_dump() == unique.model_dump()
+
+
+def test_cluster_key_separates_types_and_accepts_unhashable_ids():
+    assert cluster_key(1) != cluster_key("1")
+    assert cluster_key(True) != cluster_key(1)
+    assert cluster_key(["a", "b"]) == cluster_key(["a", "b"])
+    assert count_clusters([["a"], ["a"], ["b"]]) == 2
 
 
 def test_rate_interval_keeps_bounds_inside_zero_and_one():

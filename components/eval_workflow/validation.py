@@ -11,6 +11,7 @@ from components.intervals import (
     DEFAULT_CONFIDENCE,
     DEFAULT_RESAMPLES,
     DEFAULT_SEED,
+    count_clusters,
     rate_interval,
 )
 
@@ -152,7 +153,7 @@ def agreement_intervals(
         raise ValueError("Item ids and labels must have the same length")
     human = [normalize_binary_label(value) for value in human_labels]
     predicted = [normalize_binary_label(value) for value in evaluator_labels]
-    items = [str(value) for value in item_ids] if item_ids is not None else None
+    items = list(item_ids) if item_ids is not None else None
 
     def interval(rows: list[int], outcome: str) -> dict[str, Any] | None:
         if not rows:
@@ -174,7 +175,7 @@ def agreement_intervals(
         seed=seed,
     ).model_dump()
     return {
-        "items": len(set(items)) if items is not None else len(human),
+        "items": count_clusters(items) if items is not None else len(human),
         "agreement": agreement,
         "tpr": interval([row for row in all_rows if human[row] == "Pass"], "Pass"),
         "tnr": interval([row for row in all_rows if human[row] == "Fail"], "Fail"),

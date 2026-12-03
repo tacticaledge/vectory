@@ -510,6 +510,21 @@ def test_agreement_intervals_widen_when_items_repeat():
     assert clustered["tpr"]["clusters"] == 5
 
 
+def test_agreement_intervals_keep_mixed_type_item_ids_apart():
+    # An item column read from JSON may mix integers and strings; 1 and "1" name
+    # different items and must stay in separate clusters.
+    human = ["Pass", "Pass", "Fail", "Fail"]
+    judge = ["Pass", "Fail", "Fail", "Pass"]
+    item_ids = [1, "1", 2, "2"]
+
+    intervals = agreement_intervals(human, judge, item_ids=item_ids)
+
+    assert intervals["items"] == 4
+    assert intervals["agreement"]["clusters"] == 4
+    assert intervals["agreement"]["method"] == "wilson"
+    assert intervals["agreement"] == agreement_intervals(human, judge)["agreement"]
+
+
 def test_agreement_intervals_reject_mismatched_inputs():
     with pytest.raises(ValueError):
         agreement_intervals(["Pass"], ["Pass", "Fail"])
