@@ -10,6 +10,9 @@ from typing import Any
 from components.vectory_benchmark.schemas import AgentRun, EventType, TraceEvent
 
 
+_JSONL = object()
+
+
 def load_submission_payload(source: str | Path | bytes) -> list[dict[str, Any]]:
     """Load a JSON or JSONL submission payload."""
     if isinstance(source, bytes):
@@ -23,15 +26,18 @@ def load_submission_payload(source: str | Path | bytes) -> list[dict[str, Any]]:
         return []
 
     if stripped.startswith("[") or stripped.startswith("{"):
-        payload = json.loads(stripped)
-        if isinstance(payload, dict):
-            if "runs" in payload:
-                payload = payload["runs"]
-            else:
-                payload = [payload]
-        if not isinstance(payload, list):
-            raise ValueError("Submission JSON must be an object, a list, or an object with a runs list")
-        return payload
+        try:
+            payload = json.loads(stripped)
+        except json.JSONDecodeError:
+            if not stripped.startswith("{") or "\n" not in stripped:
+                raise
+            payload = _JSONL
+        if payload is not _JSONL:
+            if isinstance(payload, dict):
+                payload = payload["runs"] if "runs" in payload else [payload]
+            if not isinstance(payload, list):
+                raise ValueError("Submission JSON must be an object, a list, or an object with a runs list")
+            return payload
 
     rows = []
     for line_number, line in enumerate(stripped.splitlines(), start=1):
