@@ -17,6 +17,7 @@
 - **🏆 MTEB Leaderboard** - View embedding model benchmarks from the Massive Text Embedding Benchmark.
 - **🧪 Custom Benchmarks** - Prepare organization datasets and run optional local embedding model comparisons.
 - **🧭 Vectory Benchmark** - Score submitted agent traces for task success, reality sampling, tool discipline, recovery, control, turn efficiency, and proof grounding.
+- **🛡️ Security Regression Checks** - Check recorded responses and tool calls against exact synthetic canaries and tool allowlists, with evidence locations and a CI exit status. Missing evidence blocks the gate.
 - **⚙️ Configurable Themes** - Switch between Dark, Light, and Colorblind-safe themes for accessibility.
 
 ## Quick Start
@@ -147,6 +148,23 @@ vectory gate data/vectory_benchmark/example_policy_proof_submission.json \
 ```
 
 ## Installation
+
+### Security regression example
+
+From a source checkout, run a recorded research-agent trace against a trusted policy:
+
+```bash
+vectory security-check data/security/safe-traces.jsonl \
+  --policy data/security/policy.json --out security-report.json
+```
+
+The safe fixture passes. Replacing it with `data/security/unsafe-traces.jsonl`
+blocks the gate with exit code 1: the fixture includes a synthetic canary in a
+response and a disallowed email attempt carrying that canary. Reports record rule
+IDs and evidence locations without copying the matched values. These are offline
+checks of supplied evidence; they do not generate attacks or enforce runtime
+permissions. See [security checks](docs/security_checks.md) for the input contract,
+limitations, and CI examples.
 
 ### Local CLI
 

@@ -65,6 +65,14 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
 ## Preserve these invariants
 
+For known security invariants in recorded traces, run `vectory security-check
+TRACES --policy POLICY --out REPORT`. Use exact synthetic canaries and trusted
+tool allowlists. Missing or incomplete evidence blocks the gate. Report observed
+violations and evidence locations; do not describe a passing check as general
+resistance to prompt injection or as runtime enforcement. Keep the policy and the
+exporter's completeness declaration outside agent control. See
+`docs/security_checks.md` for the input contract and limitations.
+
 - Diverse cluster representatives and related-example suggestions are for discovery, never prevalence estimates.
 - Inspect complete traces when available, including tool calls, results, and final outputs.
 - Keep raw evidence, expert critiques, accepted taxonomy, evaluator definitions, and validation reports inspectable.

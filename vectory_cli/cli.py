@@ -896,6 +896,29 @@ def _available(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
 
+def run_security_check(args: argparse.Namespace) -> int:
+    from components.eval_workflow.security import SecurityPolicy, evaluate_security
+    from components.vectory_benchmark.trace_parser import load_submission_payload
+
+    policy = SecurityPolicy.model_validate_json(args.policy.read_bytes())
+    # Preserve absent fields: a tabular round trip fills them with null, which
+    # would turn a missing completeness declaration into an invalid boolean.
+    if args.input.suffix.casefold() not in {".json", ".jsonl"}:
+        raise ValueError("Security traces must be JSON or JSONL")
+    try:
+        report = evaluate_security(load_submission_payload(args.input.read_bytes()), policy,
+                                   block_severity=args.block_severity)
+    except RecursionError:
+        raise ValueError("Security input nesting exceeds the supported depth") from None
+    if args.out:
+        _write_json(args.out, report.model_dump(mode="json"))
+    print(f"Security checks: {report.run_count} runs, {report.check_count} assertions")
+    print(f"Pass: {report.passed} | Fail: {report.failed} | Unknown: {report.unknown}")
+    print(f"Gate: {'PASS' if report.gate_passed else 'BLOCKED'} (threshold: {report.block_severity})")
+    print("Recorded evidence only; a pass does not establish general resistance to attacks.")
+    return 0 if report.gate_passed else 1
+
+
 def doctor(_args: argparse.Namespace) -> int:
     root = app_dir()
     checks = {
@@ -1225,6 +1248,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--scores-out", type=Path, help="Optional JSONL path for per-response rubric scores."
     )
     rubric_parser.set_defaults(func=run_score_rubric)
+
+    security_parser = subparsers.add_parser(
+        "security-check", help="Check recorded traces for configured canary leaks and disallowed tool calls."
+    )
+    security_parser.add_argument("input", type=Path, help="Canonical trace records in JSON or JSONL.")
+    security_parser.add_argument("--policy", type=Path, required=True, help="Trusted security policy JSON.")
+    security_parser.add_argument("--out", type=Path, help="Write the evidence-location report as JSON.")
+    security_parser.add_argument("--block-severity", choices=("low", "medium", "high", "critical"), default="high")
+    security_parser.set_defaults(func=run_security_check)
 
     doctor_parser = subparsers.add_parser("doctor", help="Check local Vectory installation health.")
     doctor_parser.set_defaults(func=doctor)
