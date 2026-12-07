@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from components.branding import brand_icon
 from components import __version__, __product_name__, __tagline__, __author__, __website__
 from components.models import init_session_state
 from components.ui import (
@@ -24,7 +25,7 @@ from components.ui import (
 
 st.set_page_config(
     page_title=f"{__product_name__} - {__tagline__}",
-    page_icon="⚡",
+    page_icon=brand_icon(),
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -37,7 +38,7 @@ inject_custom_css()
 theme = get_current_theme()
 
 # Sidebar navigation is handled by Streamlit's built-in page navigation
-# The "app" link is restyled to show "⚡ Vectory" via CSS
+# The "app" link is restyled to show "Vectory" via CSS
 
 # ============================================================================
 # MAIN CONTENT

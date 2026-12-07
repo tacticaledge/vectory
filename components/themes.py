@@ -949,17 +949,13 @@ def get_theme_css(theme: Theme) -> str:
     }}
 
     /* === Hide Default Streamlit Elements === */
-    /* Hide the default logo container */
-    [data-testid="stLogo"] {{
-        display: none !important;
-    }}
 
     /* Hide the collapse button */
     [data-testid="stSidebarCollapseButton"] {{
         display: none !important;
     }}
 
-    /* === Replace "app" with "⚡ Vectory" in sidebar nav === */
+    /* === Replace "app" with "Vectory" in sidebar nav === */
     /* Target the first nav item (app) and restyle it */
     [data-testid="stSidebarNav"] li:first-child a {{
         font-size: 0 !important;
@@ -967,7 +963,7 @@ def get_theme_css(theme: Theme) -> str:
     }}
 
     [data-testid="stSidebarNav"] li:first-child a::before {{
-        content: "⚡ Vectory";
+        content: "Vectory";
         font-size: 1.2rem !important;
         font-weight: 700 !important;
         color: {theme.text_primary} !important;

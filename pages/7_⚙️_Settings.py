@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from components.branding import brand_icon, brand_image_html, brand_wordmark
 from components.models import init_session_state
 from components.model_catalog import BEDROCK_REGIONS, PROVIDER_LABELS, get_provider_models
 from components.provider_config import get_provider_api_key
@@ -21,11 +22,12 @@ def _hex_to_rgb(hex_color: str) -> str:
     return f"{r}, {g}, {b}"
 
 
-st.set_page_config(page_title="Settings | Vectory", page_icon="⚙️", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Settings | Vectory", page_icon=brand_icon(), layout="wide", initial_sidebar_state="expanded")
 init_session_state(st)
 
 # Get current theme and inject CSS
 current_theme = get_theme(st.session_state.get("theme", "dark"))
+st.logo(brand_wordmark(light=current_theme.name == "light"), icon_image=brand_icon(), size="large")
 st.markdown(get_theme_css(current_theme), unsafe_allow_html=True)
 
 # Header
@@ -359,7 +361,7 @@ from components import __version__, __product_name__, __tagline__, __author__, _
 st.markdown(f"""
 <div style="background: {current_theme.bg_card}; border: 1px solid {current_theme.border}; border-radius: 12px; padding: 20px;">
     <div style="display: flex; align-items: center; gap: 16px; margin-bottom: 16px;">
-        <span style="font-size: 2.5rem; font-weight: 800; font-family: 'DM Sans', sans-serif; background: linear-gradient(135deg, {current_theme.gradient_start}, {current_theme.gradient_end}); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">V</span>
+        {brand_image_html(width=50, mark=True)}
         <div>
             <h3 style="margin: 0; color: {current_theme.text_primary}; font-family: 'DM Sans', sans-serif;">{__product_name__}</h3>
             <p style="margin: 4px 0 0 0; color: {current_theme.text_muted}; font-size: 0.85rem;">{__tagline__}</p>

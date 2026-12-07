@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="components/assets/vectory-logo-white.svg">
+  <img alt="Vectory" src="components/assets/vectory-logo-dark.svg" width="257" height="80">
+</picture>
+
 # Vectory
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)

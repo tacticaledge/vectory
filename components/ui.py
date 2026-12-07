@@ -4,6 +4,8 @@ Uses configurable themes with Lottie animations and custom CSS.
 """
 
 import streamlit as st
+from html import escape
+from components.branding import brand_icon, brand_wordmark, brand_image_html
 from typing import Optional
 
 from components.themes import get_theme, get_theme_css, THEMES, DEFAULT_THEME
@@ -45,13 +47,7 @@ def inject_custom_css():
     """Inject custom CSS based on current theme."""
     theme = get_current_theme()
     st.markdown(get_theme_css(theme), unsafe_allow_html=True)
-
-
-def sidebar_logo():
-    """Render the Vectory logo in the sidebar at the top left."""
-    theme = get_current_theme()
-    with st.sidebar:
-        st.markdown(f'''<div style="display:flex;align-items:center;gap:10px;padding:8px 0 16px 0;border-bottom:1px solid {theme.border};margin-bottom:12px;"><div style="width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,{theme.gradient_start},{theme.gradient_end});display:flex;align-items:center;justify-content:center;"><span style="font-size:16px;font-weight:800;color:white;">V</span></div><span style="font-size:1.1rem;font-weight:600;color:{theme.text_primary};font-family:'DM Sans',sans-serif;">Vectory</span></div>''', unsafe_allow_html=True)
+    st.logo(brand_wordmark(light=theme.name == "light"), icon_image=brand_icon(), size="large")
 
 
 def animated_metric(label: str, value: str, icon: str = "", delay: int = 0):
@@ -172,100 +168,24 @@ def glass_card(content: str):
 
 
 def vectory_logo(size: str = "large"):
-    """Display the Vectory logo."""
-    if size == "large":
-        st.markdown("""
-        <div style="text-align: center; padding: 20px 0;">
-            <div class="vectory-logo" style="font-size: 3rem;">Vectory</div>
-            <div class="vectory-tagline">Precision LLM Evaluation</div>
-        </div>
-        """, unsafe_allow_html=True)
-    else:
-        st.markdown("""
-        <div style="text-align: center;">
-            <div class="vectory-logo">Vectory</div>
-            <div class="vectory-tagline" style="font-size: 0.7rem;">Precision LLM Evaluation</div>
-        </div>
-        """, unsafe_allow_html=True)
+    """Display the supplied Vectory wordmark."""
+    animated_logo(size=size, show_text=True)
 
 
 def animated_logo(size: str = "large", show_text: bool = True):
-    """Display an animated Vectory logo representing LLM evaluation."""
+    """Display the official artwork using the existing logo helper API."""
     theme = get_current_theme()
-
-    if size == "large":
-        logo_size = 120
-        text_size = "2.5rem"
-        tagline_size = "0.9rem"
-    elif size == "medium":
-        logo_size = 80
-        text_size = "1.8rem"
-        tagline_size = "0.75rem"
-    else:
-        logo_size = 50
-        text_size = "1.2rem"
-        tagline_size = "0.6rem"
-
-    # Build HTML as a single clean string
-    logo_style = f"width:{logo_size}px;height:{logo_size}px;border-radius:50%;background:linear-gradient(135deg,{theme.bg_card} 0%,{theme.bg_secondary} 100%);border:3px solid transparent;background-image:linear-gradient({theme.bg_card},{theme.bg_card}),linear-gradient(135deg,{theme.gradient_start},{theme.gradient_end});background-origin:border-box;background-clip:padding-box,border-box;display:flex;align-items:center;justify-content:center;margin:0 auto;box-shadow:0 0 30px rgba(99,102,241,0.3);"
-
-    v_style = f"font-size:{int(logo_size * 0.45)}px;font-weight:800;background:linear-gradient(135deg,{theme.gradient_start},{theme.gradient_end});-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;"
-
-    html = f'<div style="text-align:center;padding:20px 0;"><div style="{logo_style}"><div style="{v_style}">V</div></div>'
-
-    if show_text:
-        html += f'<div class="vectory-logo" style="font-size:{text_size};margin-top:12px;">Vectory</div>'
-        html += f'<div class="vectory-tagline" style="font-size:{tagline_size};">Precision LLM Evaluation</div>'
-
-    html += '</div>'
-
-    st.markdown(html, unsafe_allow_html=True)
+    width = {"large": 275, "medium": 210}.get(size, 150) if show_text else {"large": 120, "medium": 80}.get(size, 50)
+    image = brand_image_html(light=theme.name == "light", width=width, mark=not show_text)
+    tagline = '<div class="vectory-tagline" style="margin-top:12px;">Precision LLM Evaluation</div>' if show_text else ''
+    st.markdown(f'<div style="text-align:center;padding:20px 0;">{image}{tagline}</div>', unsafe_allow_html=True)
 
 
 def sidebar_logo(product_name: str = "Vectory", tagline: str = "Precision LLM Evaluation", version: str = "1.0.0"):
-    """Display a compact logo with branding for the sidebar."""
+    """Display the official wordmark with the existing sidebar metadata."""
     theme = get_current_theme()
-
-    st.markdown(f'''
-    <div style="text-align: center; padding: 20px 0 10px 0;">
-        <div style="display: flex; align-items: center; justify-content: center; gap: 12px;">
-            <div style="
-                width: 40px;
-                height: 40px;
-                border-radius: 50%;
-                background: linear-gradient(135deg, {theme.gradient_start}, {theme.gradient_end});
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                box-shadow: 0 0 15px rgba(99, 102, 241, 0.4);
-            ">
-                <span style="
-                    font-size: 20px;
-                    font-weight: 800;
-                    color: white;
-                    font-family: var(--theme-font-mono);
-                ">V</span>
-            </div>
-            <div>
-                <div class="vectory-logo" style="font-size: 1.6rem; text-align: left;">
-                    {product_name}
-                </div>
-                <p class="vectory-tagline" style="text-align: left; margin: 0;">{tagline}</p>
-            </div>
-        </div>
-        <div style="margin-top: 12px;">
-            <span style="
-                background: linear-gradient(135deg, {theme.primary}, {theme.secondary});
-                color: white;
-                padding: 4px 12px;
-                border-radius: 12px;
-                font-size: 0.7rem;
-                font-family: var(--theme-font-mono);
-                font-weight: 500;
-            ">v{version}</span>
-        </div>
-    </div>
-    ''', unsafe_allow_html=True)
+    image = brand_image_html(light=theme.name == "light", width=160) if product_name == "Vectory" else escape(product_name)
+    st.markdown(f'<div style="text-align:center;padding:20px 0 10px;">{image}<p class="vectory-tagline">{escape(tagline)}</p><span style="color:{theme.text_muted};">v{escape(version)}</span></div>', unsafe_allow_html=True)
 
 
 def app_footer(product_name: str, tagline: str, author: str, website: str, version: str):
@@ -283,14 +203,7 @@ def app_footer(product_name: str, tagline: str, author: str, website: str, versi
         <div style="max-width: 1200px; margin: 0 auto; text-align: center;">
             <!-- Logo and tagline -->
             <div style="margin-bottom: 24px;">
-                <span style="
-                    font-family: var(--theme-font-mono);
-                    font-size: 1.5rem;
-                    font-weight: 700;
-                    background: linear-gradient(135deg, {theme.gradient_start}, {theme.gradient_end});
-                    -webkit-background-clip: text;
-                    -webkit-text-fill-color: transparent;
-                ">{product_name}</span>
+                {brand_image_html(light=theme.name == "light", width=128) if product_name == "Vectory" else escape(product_name)}
                 <span style="color: {theme.text_muted}; margin: 0 12px;">|</span>
                 <span style="color: {theme.text_secondary}; font-family: var(--theme-font-mono);">{tagline}</span>
             </div>

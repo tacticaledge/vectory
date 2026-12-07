@@ -16,6 +16,7 @@ from collections import Counter
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from components.branding import brand_icon
 from components.models import init_session_state, ColumnMapping, DataSourceType
 from components.model_catalog import DEFAULT_MODEL_BY_PROVIDER, get_model_ids, get_model_label
 from components.error_discovery import generate_taxonomy_suggestions
@@ -41,7 +42,7 @@ from components.ui import (
 
 st.set_page_config(
     page_title="Error Analysis | Vectory",
-    page_icon="🔍",
+    page_icon=brand_icon(),
     layout="wide",
     initial_sidebar_state="expanded"
 )
