@@ -1618,6 +1618,110 @@ def test_score_rubric_rejects_rows_without_a_recorded_response(tmp_path, capsys)
     assert "is empty on 1 of 2 rows; the first is row 1" in capsys.readouterr().err
 
 
+EXAMPLE_COMPARISONS = (
+    Path(__file__).resolve().parents[1] / "data" / "pairwise" / "example_comparisons.jsonl"
+)
+
+
+def test_win_rate_prints_raw_controlled_and_difference(tmp_path, capsys):
+    report_path = tmp_path / "win-rate.json"
+
+    assert main(
+        [
+            "win-rate",
+            str(EXAMPLE_COMPARISONS),
+            "--item-column",
+            "item_id",
+            "--out",
+            str(report_path),
+        ]
+    ) == 0
+
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["comparisons"] == 24 and report["items"] == 12
+    assert [system["system"] for system in report["systems"]] == [
+        "verbose-draft",
+        "concise-draft",
+    ]
+    assert report["length_bias"]["low"] > 0
+    output = capsys.readouterr().out
+    assert "Pairwise comparisons: 24 over 2 system(s), 12 item(s), ties=0" in output
+    assert "Length bias (log-odds per scaled log-length gap): 1.422 [0.220, 2.623] (95%)" in output
+    assert (
+        "verbose-draft: raw_win_rate=0.750, "
+        "length_controlled_win_rate=0.595 [0.182, 1.000] (95%), difference=-0.155"
+    ) in output
+    assert (
+        "All comparisons: raw_win_rate=0.583, length_controlled_win_rate=0.524, difference=-0.060"
+    ) in output
+    assert "not human-validated quality measurements" in output
+
+
+def test_win_rate_report_is_byte_identical_across_runs(tmp_path):
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+
+    for target in (first, second):
+        assert main(["win-rate", str(EXAMPLE_COMPARISONS), "--out", str(target)]) == 0
+
+    assert first.read_bytes() == second.read_bytes()
+
+
+def test_win_rate_reads_recorded_lengths_and_reports_an_unfinished_fit(tmp_path, capsys):
+    comparisons = tmp_path / "comparisons.jsonl"
+    write_jsonl(
+        comparisons,
+        [
+            {
+                "system": "verbose",
+                "verdict": "candidate" if index % 2 else "baseline",
+                "candidate_chars": 900 if index % 2 else 200,
+                "baseline_chars": 400,
+            }
+            for index in range(20)
+        ],
+    )
+
+    assert main(
+        [
+            "win-rate",
+            str(comparisons),
+            "--preference-column",
+            "verdict",
+            "--candidate-length-column",
+            "candidate_chars",
+            "--baseline-length-column",
+            "baseline_chars",
+            "--ridge",
+            "1e-9",
+            "--max-iterations",
+            "3",
+        ]
+    ) == 0
+
+    output = capsys.readouterr().out
+    assert "Fit stopped at the 3-iteration cap" in output
+
+
+@pytest.mark.parametrize(
+    "arguments,message",
+    [
+        (["--preference-column", "missing"], "Row 0 has no value in required column 'missing'"),
+        (["--candidate-column", "missing"], "Row 0 has no recorded response in column 'missing'"),
+        (["--preference-column", "question"], "not a usable pairwise comparison"),
+        (["--candidate-length-column", "item_id"], "named for both sides or neither"),
+        (["--confidence", "1.0"], "Confidence must be between 0 and 1"),
+        (["--ridge", "0"], "Ridge penalty must be positive"),
+    ],
+)
+def test_win_rate_rejects_unusable_inputs(capsys, arguments, message):
+    with pytest.raises(SystemExit) as error:
+        main(["win-rate", str(EXAMPLE_COMPARISONS), *arguments])
+
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+
+
 if __name__ == "__main__":
     from tests.utils import pytest_this_file
 

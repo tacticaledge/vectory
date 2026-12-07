@@ -55,13 +55,19 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
    Each criterion is one atomic yes/no item with an id, text, and numeric weight; add `"polarity": "negative"` for a penalty item. The score is the clipped weighted fraction over the criteria the judge resolved, and skipped, repeated, or unparseable items are reported as `unknown` instead of counted as met. Report the criteria the dataset fails most often, which the report ranks for you, and use them to choose the next fix or the next failure mode to promote.
 
-9. For agent reliability and proof-grounded release checks, also run `vectory gate` on Vectory Benchmark traces.
+9. If the question is which of two systems a pairwise judge prefers, report the win rate with response length held fixed:
 
-10. If the question is whether the agent took the expected tool path, give the task a `reference_trajectory` and read the trajectory metrics in `scores.json`: `trajectory_exact_match`, `trajectory_in_order_recall` (longest common subsequence over the reference length, so extra interleaved calls are tolerated), `trajectory_any_order_recall` (multiset, so repeated reference calls must repeat in the trace), `trajectory_precision`, and `redundant_call_rate`. Put volatile argument fields such as timestamps in `ignored_tool_args` instead of loosening the reference. Quote these as path diagnostics; they are not folded into the Vectory Score and never replace outcome checks.
+   `vectory win-rate COMPARISONS --item-column ITEM_ID --out WIN_RATE_REPORT`
 
-11. When reliability under repetition matters, submit several runs per `task_id` to `vectory benchmark`. The leaderboard and report bundle then add unbiased `pass@k` and `pass^k`; quote `pass^k`, success on every one of `k` tries, for production readiness, and say which `k` and how many repeated tasks it covers.
+   Each recorded verdict names the candidate system, the side the judge preferred (candidate, baseline, or tie), and both responses; use `--candidate-length-column` and `--baseline-length-column` when the export kept only the lengths. Quote `raw_win_rate`, `length_controlled_win_rate` with its 95% interval, and the difference between them, and say how much of the margin was verbosity rather than quality. Read `length_bias` as the judge's length preference in log-odds: an interval excluding zero means this judge rewarded length, and one containing zero means these verdicts show no length effect. The fit needs each system to answer sometimes shorter and sometimes longer than the baseline; otherwise length and system identity are collinear and the controlled rate only reproduces the raw one. A report with `converged` false is an unfinished fit, not an estimate. These are judge diagnostics, never release gates.
 
-12. Report every pass rate with its interval. `vectory benchmark` prints Pass@1 as `point [lo, hi] (95%)` and writes `pass_rate.json` in the report bundle; the interval clusters on each agent, model, and task, so repeated runs of one task do not count as independent evidence. Say how many task executions and runs the interval covers, and read a wide interval as a request for more runs rather than as a failing agent; a `[0.000, 1.000]` interval means one task execution carried the whole rate.
+10. For agent reliability and proof-grounded release checks, also run `vectory gate` on Vectory Benchmark traces.
+
+11. If the question is whether the agent took the expected tool path, give the task a `reference_trajectory` and read the trajectory metrics in `scores.json`: `trajectory_exact_match`, `trajectory_in_order_recall` (longest common subsequence over the reference length, so extra interleaved calls are tolerated), `trajectory_any_order_recall` (multiset, so repeated reference calls must repeat in the trace), `trajectory_precision`, and `redundant_call_rate`. Put volatile argument fields such as timestamps in `ignored_tool_args` instead of loosening the reference. Quote these as path diagnostics; they are not folded into the Vectory Score and never replace outcome checks.
+
+12. When reliability under repetition matters, submit several runs per `task_id` to `vectory benchmark`. The leaderboard and report bundle then add unbiased `pass@k` and `pass^k`; quote `pass^k`, success on every one of `k` tries, for production readiness, and say which `k` and how many repeated tasks it covers.
+
+13. Report every pass rate with its interval. `vectory benchmark` prints Pass@1 as `point [lo, hi] (95%)` and writes `pass_rate.json` in the report bundle; the interval clusters on each agent, model, and task, so repeated runs of one task do not count as independent evidence. Say how many task executions and runs the interval covers, and read a wide interval as a request for more runs rather than as a failing agent; a `[0.000, 1.000]` interval means one task execution carried the whole rate.
 
 ## Preserve these invariants
 
@@ -81,6 +87,7 @@ exporter's completeness declaration outside agent control. See
 - Require both true-pass rate and true-fail rate. Inspect per-class precision and recall, not raw agreement alone.
 - Quote rates with their confidence interval and the number of items behind it, and cluster repeated samples of one item instead of counting them as independent observations.
 - Treat rubric criterion scores as diagnostics. Gate releases on a binary judge validated against held-out human labels.
+- Treat a raw pairwise win rate as confounded by response length. Quote the length-controlled rate and the fitted length bias beside it, and describe the controlled rate as an adjustment to one judge rather than a measurement of quality.
 - Do not claim review, validation, or production readiness that did not happen.
 - Re-run expert alignment after material model, prompt, tool, or policy changes.
 - Keep sensitive traces local unless the user explicitly authorizes an external model or service.
