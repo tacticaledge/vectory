@@ -922,6 +922,14 @@ def run_win_rate(args: argparse.Namespace) -> int:
         f"Pairwise comparisons: {report.comparisons} over {len(report.systems)} system(s)"
         f"{items}, ties={report.ties}"
     )
+    if not report.converged:
+        # Said before the numbers: an unfinished fit is not an estimate, and a reader
+        # who stops at the first rate would otherwise never reach the caveat.
+        print(
+            f"Fit stopped at the {report.iterations}-iteration cap and did not converge; "
+            "the ridge penalty keeps the coefficients finite, but the rates below are "
+            "indicative only. Add comparisons before quoting them."
+        )
     print(f"Length bias (log-odds per scaled log-length gap): {format_interval(report.length_bias)}")
     for system in report.systems:
         print(
@@ -934,11 +942,6 @@ def run_win_rate(args: argparse.Namespace) -> int:
         f"length_controlled_win_rate={report.length_controlled_win_rate:.3f}, "
         f"difference={report.length_controlled_delta:+.3f}"
     )
-    if not report.converged:
-        print(
-            f"Fit stopped at the {report.iterations}-iteration cap; the ridge penalty keeps "
-            "the coefficients finite, but read them as indicative and add comparisons."
-        )
     print(
         "Length-controlled win rates adjust the recorded judge for verbosity; they are not "
         "human-validated quality measurements and do not correct other judge biases."

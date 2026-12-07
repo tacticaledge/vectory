@@ -135,6 +135,7 @@ def wald_interval(
     standard_error: float,
     *,
     confidence: float = DEFAULT_CONFIDENCE,
+    method: str = "wald",
     clusters: int,
     observations: int,
 ) -> ConfidenceInterval:
@@ -143,6 +144,10 @@ def wald_interval(
     Used where a model supplies the standard error directly, such as a fitted
     regression coefficient. The bounds are symmetric and unbounded, so a caller
     reporting a rate clips them to [0, 1] itself.
+
+    `method` names the standard error behind the bounds, so a caller that can
+    cluster its standard error only sometimes says which one it reported rather
+    than leaving a model-based bound to read as a clustered one.
     """
 
     if not isfinite(point) or not isfinite(standard_error) or standard_error < 0.0:
@@ -153,7 +158,7 @@ def wald_interval(
         low=point - half_width,
         high=point + half_width,
         confidence=confidence,
-        method="wald",
+        method=method,
         clusters=clusters,
         observations=observations,
         resamples=0,

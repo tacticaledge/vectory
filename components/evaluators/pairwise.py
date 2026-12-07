@@ -19,9 +19,18 @@ the length term is switched off. `length_bias` is reported on its own with a Wal
 interval, so a dataset whose margins are mostly verbosity is visible rather than
 implied, together with the controlled-minus-raw delta per system.
 
+Every comparison is expected to run against one fixed baseline system, as AlpacaEval
+does. Nothing in a recorded verdict names the baseline, so a dataset that compared
+different systems against different baselines cannot be detected here, and its
+per-system rates would each carry the strength of whichever baseline that system met.
+
 Intervals cluster on the judged item when `item_id` is recorded: repeated verdicts on
 one item are correlated, so counting them as separate rows would report bounds that
-are too narrow. Each interval carries the number of items and comparisons behind it.
+are too narrow. Those intervals report `method = "wald-clustered"` over the number of
+items. When fewer items are recorded than the fit has coefficients, the clustered
+covariance has too little rank and the bounds stay model-based: they then report
+`method = "wald"` over the rows they actually rest on, rather than an item count they
+do not. Each interval carries the units and comparisons behind it either way.
 
 Fitting is Newton/IRLS on this tiny design matrix with a ridge penalty, using only
 the standard library, so two runs over the same verdicts produce identical numbers.
@@ -424,10 +433,13 @@ def length_controlled_win_rate(
     """Report raw and length-controlled win rates per system, plus the length bias.
 
     Every comparison names the candidate system, the recorded preference, and the
-    length of both responses; the baseline is whatever each candidate was compared
-    against. The controlled win rate of a system is the fitted preference at equal
-    response lengths, and `length_controlled_delta` is how much of the raw margin
-    the length term accounts for.
+    length of both responses. The fit gives each candidate system one intercept and
+    pools every verdict recorded for it, so the comparisons have to share one fixed
+    baseline system for the reported rates to be comparable across systems; verdicts
+    against different baselines would rank the baselines as much as the candidates.
+    The controlled win rate of a system is the fitted preference at equal response
+    lengths, and `length_controlled_delta` is how much of the raw margin the length
+    term accounts for.
 
     The fit needs pairs that differ in length: when every recorded pair compares
     equally long responses there is nothing to attribute to length, so the input is
@@ -435,6 +447,9 @@ def length_controlled_win_rate(
 
     `item_id` is the clustering unit of the reported intervals, so an item judged
     several times widens them instead of counting as several independent verdicts.
+    Interval `method` says which standard error was reported: `wald-clustered` when
+    the bounds cluster on the item, and `wald` when too few items were recorded to
+    estimate the clustered covariance and the bounds stay model-based over rows.
     """
 
     if ridge <= 0.0:
@@ -470,12 +485,15 @@ def length_controlled_win_rate(
 
     rows = len(records)
     clusters = _clusters(records, range(rows))
-    if len(clusters) < rows and len(clusters) > fit.size:
-        # Items were judged more than once, so the standard errors cluster on the item.
-        # Below one cluster per coefficient the sandwich has too little rank to invert
-        # the correlation, and the model-based covariance is kept; the reported cluster
-        # count still says how many items the bounds actually rest on.
+    # Items judged more than once make the item the unit of the standard errors. Below
+    # one cluster per coefficient the sandwich has too little rank to invert the
+    # correlation, so the model-based covariance is kept instead; those bounds rest on
+    # rows, and reporting them as `wald` over rows keeps them from being read as
+    # item-clustered. `items` still records how many items were judged.
+    item_clustered = rows > len(clusters) > fit.size
+    if item_clustered:
         covariance = fit.clustered_covariance(coefficients, covariance, clusters)
+    method = "wald-clustered" if item_clustered else "wald"
     controlled_total = 0.0
     reports: list[SystemWinRate] = []
     for system, index in position.items():
@@ -490,7 +508,8 @@ def length_controlled_win_rate(
             controlled,
             standard_error,
             confidence=confidence,
-            clusters=len(_clusters(records, group)),
+            method=method,
+            clusters=len(_clusters(records, group)) if item_clustered else len(group),
             observations=len(group),
         )
         reports.append(
@@ -525,7 +544,8 @@ def length_controlled_win_rate(
             coefficients[-1],
             sqrt(covariance[-1][-1]),
             confidence=confidence,
-            clusters=len(clusters),
+            method=method,
+            clusters=len(clusters) if item_clustered else rows,
             observations=rows,
         ),
         log_length_scale=scale,

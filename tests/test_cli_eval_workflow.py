@@ -1645,6 +1645,7 @@ def test_win_rate_prints_raw_controlled_and_difference(tmp_path, capsys):
     ]
     assert report["length_bias"]["low"] > 0
     # Each item was judged once per system, so the bounds cluster on the 12 items.
+    assert report["length_bias"]["method"] == "wald-clustered"
     assert report["length_bias"]["clusters"] == 12
     assert report["length_bias"]["observations"] == 24
     output = capsys.readouterr().out
@@ -1703,7 +1704,11 @@ def test_win_rate_reads_recorded_lengths_and_reports_an_unfinished_fit(tmp_path,
     ) == 0
 
     output = capsys.readouterr().out
-    assert "Fit stopped at the 3-iteration cap" in output
+    assert "Fit stopped at the 3-iteration cap and did not converge" in output
+    # An unfinished fit is not an estimate: the caveat comes before the rates it is
+    # about, so a reader who stops at the first rate has already seen it.
+    assert output.index("did not converge") < output.index("Length bias")
+    assert output.index("did not converge") < output.index("All comparisons:")
 
 
 @pytest.mark.parametrize(

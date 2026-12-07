@@ -241,6 +241,12 @@ def test_wald_interval_is_symmetric_around_the_estimate():
     assert interval.high == pytest.approx(2.0 + NormalDist().inv_cdf(0.975) * 0.5)
     assert interval.method == "wald"
     assert interval.resamples == 0
+    # A caller that can cluster its standard error only sometimes names which one
+    # these bounds came from.
+    assert (
+        wald_interval(2.0, 0.5, method="wald-clustered", clusters=10, observations=100).method
+        == "wald-clustered"
+    )
     # A known standard error of zero is a point, not a missing interval.
     assert wald_interval(2.0, 0.0, clusters=1, observations=1).width == 0.0
 

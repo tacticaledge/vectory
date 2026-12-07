@@ -134,7 +134,7 @@ def test_zero_length_effect_leaves_the_interval_around_zero():
 
     assert report.length_bias.low < 0.0 < report.length_bias.high
     assert report.length_bias.confidence == 0.95
-    assert report.length_bias.method == "wald"
+    assert report.length_bias.method == "wald-clustered"
     for name, expected in (("stronger", 0.65), ("weaker", 0.35)):
         assert abs(rates[name].length_controlled_win_rate - expected) < 0.05
         assert abs(rates[name].length_controlled_delta) < 0.03
@@ -147,10 +147,13 @@ def test_repeated_judgments_of_one_item_are_not_counted_as_independent():
     # The same verdicts either way: the item ids change the uncertainty, not the fit.
     assert clustered.length_bias.point == pytest.approx(rowwise.length_bias.point)
     assert (clustered.length_bias.clusters, clustered.length_bias.observations) == (40, 160)
+    assert clustered.length_bias.method == "wald-clustered"
     assert rowwise.length_bias.clusters == 160
+    assert rowwise.length_bias.method == "wald"
     assert clustered.length_bias.width > 1.5 * rowwise.length_bias.width
     interval = clustered.systems[0].length_controlled_interval
     assert (interval.clusters, interval.observations) == (40, 160)
+    assert interval.method == "wald-clustered"
     assert interval.width > rowwise.systems[0].length_controlled_interval.width
 
 
@@ -158,15 +161,23 @@ def test_one_verdict_per_item_counts_every_comparison_as_its_own_cluster():
     report = length_controlled_win_rate(repeated_verdicts(1, item_ids=True))
 
     assert (report.length_bias.clusters, report.length_bias.observations) == (40, 40)
+    assert report.length_bias.method == "wald"
 
 
-def test_too_few_items_to_cluster_still_report_the_items_behind_the_bounds():
+def test_too_few_items_to_cluster_report_model_based_bounds_over_rows():
     # Two items and two coefficients: the clustered estimate has too little rank to
-    # invert, so the bounds stay model-based while the count stays honest.
+    # invert, so the bounds stay model-based. They rest on rows, so they say so
+    # instead of carrying an item count that implies the correlation was accounted
+    # for; the report still records the two items that were judged.
     report = length_controlled_win_rate(repeated_verdicts(6, item_ids=True, items=2))
 
-    assert (report.length_bias.clusters, report.length_bias.observations) == (2, 12)
+    assert report.items == 2
+    assert report.length_bias.method == "wald"
+    assert (report.length_bias.clusters, report.length_bias.observations) == (12, 12)
     assert isfinite(report.length_bias.width) and report.length_bias.width > 0.0
+    interval = report.systems[0].length_controlled_interval
+    assert interval.method == "wald"
+    assert (interval.clusters, interval.observations) == (12, 12)
 
 
 def test_separable_preferences_stay_finite_instead_of_diverging():
@@ -305,7 +316,10 @@ def test_padded_identifiers_name_one_system_and_one_item():
     assert {comparison.item_id for comparison in comparisons} == {"q1"}
     # One system with one intercept, and both verdicts in the same item cluster.
     assert len(report.systems) == 1 and report.items == 1
-    assert report.length_bias.clusters == 1
+    # One item cannot support a clustered covariance, so the bounds are model-based
+    # over the two rows and are labelled as such.
+    assert report.length_bias.method == "wald"
+    assert (report.length_bias.clusters, report.length_bias.observations) == (2, 2)
 
 
 @pytest.mark.parametrize(
@@ -389,6 +403,7 @@ def test_recorded_example_verdicts_show_the_verbose_margin_is_length():
     assert report.comparisons == len(records) and report.items == 12
     # Both systems answered every item, so the bounds rest on 12 items, not 24 rows.
     assert (report.length_bias.clusters, report.length_bias.observations) == (12, 24)
+    assert report.length_bias.method == "wald-clustered"
     assert rates["verbose-draft"].raw_win_rate > 0.7
     assert rates["verbose-draft"].length_controlled_delta < -0.1
     assert report.length_bias.point > 0.0
