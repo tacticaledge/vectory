@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="components/assets/vectory-logo-white.svg">
-  <img alt="Vectory" src="components/assets/vectory-logo-dark.svg" width="257" height="80">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tacticaledge/vectory/main/components/assets/vectory-logo-white.svg">
+  <img alt="Vectory" src="https://raw.githubusercontent.com/tacticaledge/vectory/main/components/assets/vectory-logo-dark.svg" width="257" height="80">
 </picture>
 
 # Vectory
