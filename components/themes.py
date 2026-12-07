@@ -309,11 +309,6 @@ def get_theme_css(theme: Theme) -> str:
         max-width: 100% !important;
     }}
 
-    /* Prevent sidebar collapse animation jank */
-    [data-testid="stSidebarCollapsedControl"] {{
-        display: none !important;
-    }}
-
     /* Fixed font sizes to prevent text jumping */
     .stApp {{
         font-family: var(--theme-font-sans) !important;
@@ -988,10 +983,8 @@ def get_theme_css(theme: Theme) -> str:
         overflow: visible !important;
     }}
 
-    /* Hide the toggle/collapse button */
-    [data-testid="stSidebarNavCollapseIcon"],
-    [data-testid="collapsedControl"],
-    button[kind="headerNoPadding"] {{
+    /* Keep the page list expanded without hiding sidebar open/close controls. */
+    [data-testid="stSidebarNavCollapseIcon"] {{
         display: none !important;
     }}
 
