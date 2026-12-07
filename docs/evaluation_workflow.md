@@ -229,6 +229,48 @@ In the library, `components.evaluators.rubric` exposes the spec validator, the p
 
 Rubric scores are diagnostics, not release gates: they are weighted judge opinions, not human-validated decisions. Keep gating on a binary judge whose true-pass and true-fail rates were measured on held-out human labels, and use the criterion ranking to decide which requirement to fix or which failure mode to promote next.
 
+## Control for length in a pairwise win rate
+
+A pairwise judge that is shown two responses prefers the longer one far more often than its content deserves. That makes a raw win rate a mixture of quality and verbosity, and a system that simply writes more collects the difference. Vectory reports the win rate with response length held fixed, as the length-controlled win rate of [AlpacaEval 2.0](https://arxiv.org/abs/2404.04475) does and as its [reference implementation](https://github.com/tatsu-lab/alpaca_eval) documents.
+
+Each recorded verdict names the candidate system, which side the judge preferred, and both responses:
+
+```bash
+vectory win-rate data/pairwise/example_comparisons.jsonl \
+  --item-column item_id \
+  --out win-rate.json
+```
+
+```
+Pairwise comparisons: 24 over 2 system(s), 12 item(s), ties=0
+Length bias (log-odds per scaled log-length gap): 1.422 [0.003, 2.841] (95%)
+  verbose-draft: raw_win_rate=0.750, length_controlled_win_rate=0.595 [0.122, 1.000] (95%), difference=-0.155
+  concise-draft: raw_win_rate=0.417, length_controlled_win_rate=0.452 [0.152, 0.752] (95%), difference=+0.035
+All comparisons: raw_win_rate=0.583, length_controlled_win_rate=0.524, difference=-0.060
+```
+
+Vectory fits one logistic model over every comparison:
+
+```
+logit P(candidate preferred) = intercept[system] + length_bias * z
+```
+
+`z` is the log length ratio of the two responses, divided by the root mean square of those ratios across the dataset. The scale carries no offset, so `z = 0` means two responses of the same length, and the length-controlled win rate of a system is the counterfactual `logistic(intercept[system])`: the preference this judge is expected to express when neither response is longer. `difference` is that controlled rate minus the raw one, which is how much of the margin the length term accounts for. `length_bias` is reported on its own with a Wald interval, in log-odds per one scaled length gap; an interval that excludes zero says the recorded judge rewarded length, and an interval that contains zero says these verdicts show no length effect to correct.
+
+The fit needs length variation within a system to separate length from identity. Judge each system on responses that are sometimes shorter and sometimes longer than the baseline. Vectory refuses a dataset in which every pair compares equally long responses, and one in which every system answered at a single fixed length ratio to the baseline: there the length coefficient and the per-system intercepts explain the same thing, so only the ridge penalty would decide how much of each margin to call length, and a penalty-determined number must not be reported as a controlled rate. When one system's ratio is fixed while another system's varies, the fit still runs: the shared length coefficient is identified by the system that varies, so the fixed system's controlled rate is extrapolated to equal length instead of being estimated from its own verdicts. Read it as the weaker number of the two.
+
+Lengths are character counts of the recorded responses, which need no tokenizer and stay comparable across providers. Use `--candidate-length-column` and `--baseline-length-column` when the export kept only the lengths. A tie counts as half a win on both sides, exactly as it does in a raw win rate.
+
+Fitting is Newton/IRLS with a ridge penalty on every coefficient, using only the standard library, so two runs over the same verdicts produce byte-identical JSON. Verdicts that separate perfectly along length would otherwise send the coefficients to infinity: the penalty keeps them finite and shrinks them slightly toward an even match, which is also why the intervals are approximate. When the iteration cap stops the fit before it settles, the report sets `converged` to false, the command says so ahead of the rates themselves, and it exits non-zero so a pipeline stops rather than consuming a half-finished fit as an estimate. The report is still written in that case, so the coefficients can be inspected.
+
+Record every verdict against the same baseline system. The fit gives each candidate system one intercept and pools all of its verdicts, and a recorded verdict does not name the baseline, so comparisons collected against different baselines cannot be detected and each candidate's rate would then also carry the strength of whichever baseline it met. Keep one fixed baseline for the controlled rates to be comparable across systems.
+
+`--item-column` names the item each comparison judged, and the intervals then cluster on it: verdicts sharing an item are correlated, so counting them as separate rows would report bounds that are too narrow. Those intervals report `method` as `wald-clustered`, with `clusters` the number of items and `observations` the number of comparisons behind them. Without an item column there is nothing to group on and each comparison counts as its own cluster, so name the column whenever an item was judged more than once. When fewer items are recorded than the fit has coefficients, the clustered covariance has too little rank to estimate: the bounds stay model-based over rows and say so, reporting `method` as `wald` with `clusters` equal to the comparison count, while the report's `items` field still records how many items were judged.
+
+Read a length-controlled win rate as an adjustment to one judge, not as a measurement of quality. It answers what the same judge would have preferred between equal-length responses; it does not correct the judge's other biases, does not replace a binary judge validated against held-out human labels, and does not license a release gate.
+
+In the library, `components.evaluators.pairwise` exposes `normalize_preference`, `parse_comparisons`, and `length_controlled_win_rate`, which returns the same report object the CLI prints and writes.
+
 ## Use with Vectory Benchmark
 
 The human-grounded workflow captures product-specific expectations. Vectory Benchmark supplies complementary deterministic and proof-grounded agent checks:

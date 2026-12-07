@@ -10,6 +10,7 @@
 
 - **📊 Dataset Management** - Upload JSON, CSV, or PDF files. Automatic column detection and mapping.
 - **🤖 LLM-as-Judge** - Run critique-first binary judges by default, score weighted checklist rubrics per criterion, import promoted failure-mode evaluators, and retain exploratory 1–5 scoring for compatibility. Each run records per-row token usage and list-price cost, including cache reads and reasoning tokens.
+- **⚖️ Length-Controlled Win Rates** - Aggregate recorded pairwise judge preferences into win rates that hold response length fixed, with the fitted length bias, its 95% interval, and how much of each raw margin was verbosity.
 - **📏 Rule-Based Metrics** - Calculate BLEU, ROUGE, exact match, Levenshtein similarity, and regex patterns.
 - **🔍 Error Analysis** - Review diverse trace samples, capture expert Pass/Fail critiques, discover failure modes, find related examples, and promote focused evaluators.
 - **🔎 RAG Metrics** - Evaluate retrieval precision, recall, MRR, NDCG, context relevance, faithfulness, and answer completeness.
@@ -104,6 +105,16 @@ vectory score-rubric data/rubric/example_judge_responses.jsonl \
 ```
 
 Each criterion is one atomic yes/no item with a weight, and the score is the clipped weighted fraction of the criteria the judge resolved. Items the judge skipped or garbled are reported as `unknown` and stay out of the denominator instead of counting as met.
+
+When a pairwise judge picked between two responses, report the win rate with response length held fixed instead of the raw one:
+
+```bash
+vectory win-rate data/pairwise/example_comparisons.jsonl \
+  --item-column item_id \
+  --out win-rate.json
+```
+
+Vectory fits one intercept per candidate system plus a shared length coefficient, then reports the win rate the model expects between equal-length responses. The output names the raw win rate, the length-controlled win rate with its 95% interval, and the difference between them, so a margin that was really verbosity is visible rather than implied.
 
 See the [human-grounded evaluation workflow](docs/evaluation_workflow.md) for the app flow, artifact schema, validation metrics, and CI behavior.
 
@@ -505,6 +516,7 @@ vectory/
 │   └── evaluators/          # Evaluation implementations
 │       ├── llm_judge.py
 │       ├── rubric.py        # Checklist rubric scoring
+│       ├── pairwise.py      # Length-controlled pairwise win rates
 │       ├── rag_metrics.py
 │       └── metrics.py
 ├── tests/                    # Test suite

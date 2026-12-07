@@ -39,13 +39,19 @@ from components.eval_workflow import (
     train_split_expert_examples,
     validate_evaluator_labels,
 )
+from components.evaluators.pairwise import (
+    DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RIDGE,
+    length_controlled_win_rate,
+    parse_comparisons,
+)
 from components.evaluators.rubric import (
     RubricReport,
     aggregate_rubric_results,
     parse_rubric_response,
     parse_rubric_spec,
 )
-from components.intervals import format_interval
+from components.intervals import DEFAULT_CONFIDENCE, format_interval
 
 from . import __version__
 
@@ -892,6 +898,60 @@ def run_score_rubric(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_win_rate(args: argparse.Namespace) -> int:
+    report = length_controlled_win_rate(
+        parse_comparisons(
+            _load_records(args.comparisons),
+            system_column=args.system_column,
+            preference_column=args.preference_column,
+            candidate_column=args.candidate_column,
+            baseline_column=args.baseline_column,
+            candidate_length_column=args.candidate_length_column,
+            baseline_length_column=args.baseline_length_column,
+            item_column=args.item_column,
+        ),
+        confidence=args.confidence,
+        ridge=args.ridge,
+        max_iterations=args.max_iterations,
+    )
+    if args.out:
+        _write_json(args.out, report.model_dump(mode="json"))
+        print(f"Wrote length-controlled win rate report: {args.out}")
+    items = f", {report.items} item(s)" if report.items is not None else ""
+    print(
+        f"Pairwise comparisons: {report.comparisons} over {len(report.systems)} system(s)"
+        f"{items}, ties={report.ties}"
+    )
+    if not report.converged:
+        # Said before the numbers: an unfinished fit is not an estimate, and a reader
+        # who stops at the first rate would otherwise never reach the caveat.
+        print(
+            f"Fit stopped at the {report.iterations}-iteration cap and did not converge; "
+            "the ridge penalty keeps the coefficients finite, but the rates below are "
+            "indicative only. Add comparisons before quoting them."
+        )
+    print(f"Length bias (log-odds per scaled log-length gap): {format_interval(report.length_bias)}")
+    for system in report.systems:
+        print(
+            f"  {system.system}: raw_win_rate={system.raw_win_rate:.3f}, "
+            f"length_controlled_win_rate={format_interval(system.length_controlled_interval)}, "
+            f"difference={system.length_controlled_delta:+.3f}"
+        )
+    print(
+        f"All comparisons: raw_win_rate={report.raw_win_rate:.3f}, "
+        f"length_controlled_win_rate={report.length_controlled_win_rate:.3f}, "
+        f"difference={report.length_controlled_delta:+.3f}"
+    )
+    print(
+        "Length-controlled win rates adjust the recorded judge for verbosity; they are not "
+        "human-validated quality measurements and do not correct other judge biases."
+    )
+    # An unfinished fit exits non-zero: the report is still written so the coefficients
+    # can be inspected, but automation reading the exit status must not take rates the
+    # command itself calls indicative as a finished estimate.
+    return 0 if report.converged else 1
+
+
 def _available(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
@@ -1248,6 +1308,69 @@ def build_parser() -> argparse.ArgumentParser:
         "--scores-out", type=Path, help="Optional JSONL path for per-response rubric scores."
     )
     rubric_parser.set_defaults(func=run_score_rubric)
+
+    win_rate_parser = subparsers.add_parser(
+        "win-rate",
+        help="Report length-controlled win rates for recorded pairwise judge preferences.",
+    )
+    win_rate_parser.add_argument(
+        "comparisons",
+        type=Path,
+        help="JSON, JSONL, or CSV of recorded pairwise verdicts.",
+    )
+    win_rate_parser.add_argument(
+        "--system-column",
+        default="system",
+        help="Column naming the candidate system in each comparison. Default: system.",
+    )
+    win_rate_parser.add_argument(
+        "--preference-column",
+        default="preference",
+        help="Column holding the recorded verdict: candidate, baseline, or tie. Default: preference.",
+    )
+    win_rate_parser.add_argument(
+        "--candidate-column",
+        default="candidate_response",
+        help="Column holding the candidate response text. Default: candidate_response.",
+    )
+    win_rate_parser.add_argument(
+        "--baseline-column",
+        default="baseline_response",
+        help="Column holding the baseline response text. Default: baseline_response.",
+    )
+    win_rate_parser.add_argument(
+        "--candidate-length-column",
+        help="Use a recorded candidate length instead of measuring the response text.",
+    )
+    win_rate_parser.add_argument(
+        "--baseline-length-column",
+        help="Use a recorded baseline length instead of measuring the response text.",
+    )
+    win_rate_parser.add_argument(
+        "--item-column", help="Optional column naming the item each comparison judged."
+    )
+    win_rate_parser.add_argument(
+        "--confidence",
+        type=float,
+        default=DEFAULT_CONFIDENCE,
+        help=f"Confidence level for the reported intervals. Default: {DEFAULT_CONFIDENCE}.",
+    )
+    win_rate_parser.add_argument(
+        "--ridge",
+        type=float,
+        default=DEFAULT_RIDGE,
+        help=f"Ridge penalty keeping a separable fit finite. Default: {DEFAULT_RIDGE}.",
+    )
+    win_rate_parser.add_argument(
+        "--max-iterations",
+        type=int,
+        default=DEFAULT_MAX_ITERATIONS,
+        help=f"Newton iteration cap. Default: {DEFAULT_MAX_ITERATIONS}.",
+    )
+    win_rate_parser.add_argument(
+        "--out", type=Path, help="Optional JSON length-controlled win rate report path."
+    )
+    win_rate_parser.set_defaults(func=run_win_rate)
 
     security_parser = subparsers.add_parser(
         "security-check", help="Check recorded traces for configured canary leaks and disallowed tool calls."
