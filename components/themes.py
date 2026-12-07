@@ -950,10 +950,6 @@ def get_theme_css(theme: Theme) -> str:
 
     /* === Hide Default Streamlit Elements === */
 
-    /* Hide the collapse button */
-    [data-testid="stSidebarCollapseButton"] {{
-        display: none !important;
-    }}
 
     /* === Replace "app" with "Vectory" in sidebar nav === */
     /* Target the first nav item (app) and restyle it */
@@ -1079,8 +1075,8 @@ def get_theme_css(theme: Theme) -> str:
         display: none !important;
     }}
 
-    /* Hide "Made with Streamlit" in main content */
-    [data-testid="stToolbar"] {{
+    /* Keep native logo and sidebar controls available, including on mobile. */
+    [data-testid="stMainMenuButton"] {{
         display: none !important;
     }}
 
