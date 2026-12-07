@@ -1644,12 +1644,15 @@ def test_win_rate_prints_raw_controlled_and_difference(tmp_path, capsys):
         "concise-draft",
     ]
     assert report["length_bias"]["low"] > 0
+    # Each item was judged once per system, so the bounds cluster on the 12 items.
+    assert report["length_bias"]["clusters"] == 12
+    assert report["length_bias"]["observations"] == 24
     output = capsys.readouterr().out
     assert "Pairwise comparisons: 24 over 2 system(s), 12 item(s), ties=0" in output
-    assert "Length bias (log-odds per scaled log-length gap): 1.422 [0.220, 2.623] (95%)" in output
+    assert "Length bias (log-odds per scaled log-length gap): 1.422 [0.003, 2.841] (95%)" in output
     assert (
         "verbose-draft: raw_win_rate=0.750, "
-        "length_controlled_win_rate=0.595 [0.182, 1.000] (95%), difference=-0.155"
+        "length_controlled_win_rate=0.595 [0.122, 1.000] (95%), difference=-0.155"
     ) in output
     assert (
         "All comparisons: raw_win_rate=0.583, length_controlled_win_rate=0.524, difference=-0.060"

@@ -243,9 +243,9 @@ vectory win-rate data/pairwise/example_comparisons.jsonl \
 
 ```
 Pairwise comparisons: 24 over 2 system(s), 12 item(s), ties=0
-Length bias (log-odds per scaled log-length gap): 1.422 [0.220, 2.623] (95%)
-  verbose-draft: raw_win_rate=0.750, length_controlled_win_rate=0.595 [0.182, 1.000] (95%), difference=-0.155
-  concise-draft: raw_win_rate=0.417, length_controlled_win_rate=0.452 [0.134, 0.770] (95%), difference=+0.035
+Length bias (log-odds per scaled log-length gap): 1.422 [0.003, 2.841] (95%)
+  verbose-draft: raw_win_rate=0.750, length_controlled_win_rate=0.595 [0.122, 1.000] (95%), difference=-0.155
+  concise-draft: raw_win_rate=0.417, length_controlled_win_rate=0.452 [0.152, 0.752] (95%), difference=+0.035
 All comparisons: raw_win_rate=0.583, length_controlled_win_rate=0.524, difference=-0.060
 ```
 
@@ -263,7 +263,9 @@ Lengths are character counts of the recorded responses, which need no tokenizer 
 
 Fitting is Newton/IRLS with a ridge penalty on every coefficient, using only the standard library, so two runs over the same verdicts produce byte-identical JSON. Verdicts that separate perfectly along length would otherwise send the coefficients to infinity: the penalty keeps them finite and shrinks them slightly toward an even match, which is also why the intervals are approximate. When the iteration cap stops the fit before it settles, the report sets `converged` to false and the command says so, instead of quoting a half-finished fit as an estimate.
 
-Read a length-controlled win rate as an adjustment to one judge, not as a measurement of quality. It answers what the same judge would have preferred between equal-length responses; it does not correct the judge's other biases, does not replace a binary judge validated against held-out human labels, and does not license a release gate. The intervals also treat comparisons as independent, so repeated judging of one item makes them slightly optimistic.
+`--item-column` names the item each comparison judged, and the intervals then cluster on it: verdicts sharing an item are correlated, so counting them as separate rows would report bounds that are too narrow. The interval records how many items and how many comparisons it rests on, as `clusters` and `observations`. Without an item column there is nothing to group on and each comparison counts as its own cluster, so name the column whenever an item was judged more than once.
+
+Read a length-controlled win rate as an adjustment to one judge, not as a measurement of quality. It answers what the same judge would have preferred between equal-length responses; it does not correct the judge's other biases, does not replace a binary judge validated against held-out human labels, and does not license a release gate.
 
 In the library, `components.evaluators.pairwise` exposes `normalize_preference`, `parse_comparisons`, and `length_controlled_win_rate`, which returns the same report object the CLI prints and writes.
 

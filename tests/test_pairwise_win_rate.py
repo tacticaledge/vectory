@@ -71,6 +71,33 @@ def quality_only_preferences(seed: int = 5, items: int = 250) -> list[dict]:
     return records
 
 
+def repeated_verdicts(
+    repeats: int, *, item_ids: bool, seed: int = 7, items: int = 40
+) -> list[dict]:
+    """Each item judged `repeats` times, with the same verdict every time.
+
+    Rejudging one item cannot add independent evidence, so the repeats carry the
+    correlation that interval widths have to account for.
+    """
+
+    rng = Random(seed)
+    records = []
+    for item in range(items):
+        gap = rng.uniform(-1.0, 1.0)
+        longer_wins = rng.random() < 0.9
+        for _ in range(repeats):
+            records.append(
+                {
+                    "system": "verbose",
+                    "preference": 1.0 if (gap > 0.0) == longer_wins else 0.0,
+                    "candidate_length": BASELINE_LENGTH * exp(gap),
+                    "baseline_length": BASELINE_LENGTH,
+                    "item_id": f"q{item}" if item_ids else None,
+                }
+            )
+    return records
+
+
 def separable_preferences() -> list[dict]:
     """Verdicts the length term explains perfectly: longer always wins, shorter never."""
 
@@ -111,6 +138,35 @@ def test_zero_length_effect_leaves_the_interval_around_zero():
     for name, expected in (("stronger", 0.65), ("weaker", 0.35)):
         assert abs(rates[name].length_controlled_win_rate - expected) < 0.05
         assert abs(rates[name].length_controlled_delta) < 0.03
+
+
+def test_repeated_judgments_of_one_item_are_not_counted_as_independent():
+    clustered = length_controlled_win_rate(repeated_verdicts(4, item_ids=True))
+    rowwise = length_controlled_win_rate(repeated_verdicts(4, item_ids=False))
+
+    # The same verdicts either way: the item ids change the uncertainty, not the fit.
+    assert clustered.length_bias.point == pytest.approx(rowwise.length_bias.point)
+    assert (clustered.length_bias.clusters, clustered.length_bias.observations) == (40, 160)
+    assert rowwise.length_bias.clusters == 160
+    assert clustered.length_bias.width > 1.5 * rowwise.length_bias.width
+    interval = clustered.systems[0].length_controlled_interval
+    assert (interval.clusters, interval.observations) == (40, 160)
+    assert interval.width > rowwise.systems[0].length_controlled_interval.width
+
+
+def test_one_verdict_per_item_counts_every_comparison_as_its_own_cluster():
+    report = length_controlled_win_rate(repeated_verdicts(1, item_ids=True))
+
+    assert (report.length_bias.clusters, report.length_bias.observations) == (40, 40)
+
+
+def test_too_few_items_to_cluster_still_report_the_items_behind_the_bounds():
+    # Two items and two coefficients: the clustered estimate has too little rank to
+    # invert, so the bounds stay model-based while the count stays honest.
+    report = length_controlled_win_rate(repeated_verdicts(6, item_ids=True, items=2))
+
+    assert (report.length_bias.clusters, report.length_bias.observations) == (2, 12)
+    assert isfinite(report.length_bias.width) and report.length_bias.width > 0.0
 
 
 def test_separable_preferences_stay_finite_instead_of_diverging():
@@ -235,6 +291,23 @@ def test_unusable_fit_inputs_are_refused(records, arguments):
         length_controlled_win_rate(records, **arguments)
 
 
+def test_padded_identifiers_name_one_system_and_one_item():
+    records = [
+        {"system": " verbose ", "preference": 1.0, "candidate": "aaaa", "baseline": "b", "id": "q1"},
+        {"system": "verbose", "preference": 0.0, "candidate": "a", "baseline": "bbbb", "id": " q1 "},
+    ]
+    comparisons = parse_comparisons(
+        records, candidate_column="candidate", baseline_column="baseline", item_column="id"
+    )
+    report = length_controlled_win_rate(comparisons)
+
+    assert {comparison.system for comparison in comparisons} == {"verbose"}
+    assert {comparison.item_id for comparison in comparisons} == {"q1"}
+    # One system with one intercept, and both verdicts in the same item cluster.
+    assert len(report.systems) == 1 and report.items == 1
+    assert report.length_bias.clusters == 1
+
+
 @pytest.mark.parametrize(
     "update",
     [
@@ -244,6 +317,7 @@ def test_unusable_fit_inputs_are_refused(records, arguments):
         {"candidate_length": True},
         {"candidate_length": float("inf")},
         {"system": ""},
+        {"system": "   "},
     ],
 )
 def test_unusable_comparisons_are_refused(update):
@@ -313,6 +387,8 @@ def test_recorded_example_verdicts_show_the_verbose_margin_is_length():
     rates = {system.system: system for system in report.systems}
 
     assert report.comparisons == len(records) and report.items == 12
+    # Both systems answered every item, so the bounds rest on 12 items, not 24 rows.
+    assert (report.length_bias.clusters, report.length_bias.observations) == (12, 24)
     assert rates["verbose-draft"].raw_win_rate > 0.7
     assert rates["verbose-draft"].length_controlled_delta < -0.1
     assert report.length_bias.point > 0.0

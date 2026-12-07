@@ -19,6 +19,10 @@ the length term is switched off. `length_bias` is reported on its own with a Wal
 interval, so a dataset whose margins are mostly verbosity is visible rather than
 implied, together with the controlled-minus-raw delta per system.
 
+Intervals cluster on the judged item when `item_id` is recorded: repeated verdicts on
+one item are correlated, so counting them as separate rows would report bounds that
+are too narrow. Each interval carries the number of items and comparisons behind it.
+
 Fitting is Newton/IRLS on this tiny design matrix with a ridge penalty, using only
 the standard library, so two runs over the same verdicts produce identical numbers.
 Preferences that separate perfectly along length would send the coefficients to
@@ -93,6 +97,23 @@ class PairwiseComparison(BaseModel):
     candidate_length: float = Field(gt=0.0)
     baseline_length: float = Field(gt=0.0)
     item_id: str | None = None
+
+    @field_validator("system", mode="before")
+    @classmethod
+    def recorded_system(cls, value: Any) -> Any:
+        # `" gpt-4 "` and `"gpt-4"` name one system. Storing the padded form would
+        # give it a second intercept and a second report row, and a whitespace-only
+        # name would pass `min_length` as an identifier nothing can be keyed on.
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("item_id", mode="before")
+    @classmethod
+    def recorded_item(cls, value: Any) -> Any:
+        # Items are clustered on this id, so padding must not split one item in two,
+        # and a blank cell is a missing id rather than an item named "".
+        if not isinstance(value, str):
+            return value
+        return value.strip() or None
 
     @field_validator("preference", mode="before")
     @classmethod
@@ -200,6 +221,22 @@ def parse_comparisons(
         except ValueError as error:
             raise ValueError(f"Row {row} is not a usable pairwise comparison: {error}") from error
     return comparisons
+
+
+def _clusters(records: Sequence[PairwiseComparison], rows: Sequence[int]) -> list[list[int]]:
+    """Group row positions by judged item; a row with no item id stands on its own.
+
+    Verdicts that share an item are one cluster, as everywhere else in the toolkit.
+    Without a recorded item id there is nothing to group on, so each row is its own
+    cluster and the estimates fall back to treating rows as independent.
+    """
+
+    groups: dict[tuple[str, Any], list[int]] = {}
+    for row in rows:
+        item_id = records[row].item_id
+        key = ("row", row) if item_id is None else ("item", item_id)
+        groups.setdefault(key, []).append(row)
+    return list(groups.values())
 
 
 def _logistic(value: float) -> float:
@@ -317,6 +354,53 @@ class _Fit:
         _, hessian = self.derivatives(coefficients)
         return coefficients, _inverse(hessian), iterations, converged
 
+    def clustered_covariance(
+        self,
+        coefficients: Sequence[float],
+        bread: Sequence[Sequence[float]],
+        clusters: Sequence[Sequence[int]],
+    ) -> list[list[float]]:
+        """Sandwich covariance whose unit is the judged item, not the single verdict.
+
+        Repeated verdicts on one item are correlated, so a covariance that counts them
+        as independent rows reports standard errors that are too small. The meat sums
+        each item's score before squaring it, so the within-item correlation is carried
+        rather than discarded, with the usual `G / (G - 1)` small-sample correction.
+        """
+
+        meat = [[0.0] * self.size for _ in range(self.size)]
+        for rows in clusters:
+            score = [0.0] * self.size
+            for row in rows:
+                index = self.indices[row]
+                feature = self.features[row]
+                residual = self.targets[row] - _logistic(
+                    coefficients[index] + coefficients[-1] * feature
+                )
+                score[index] += residual
+                score[-1] += residual * feature
+            for left in range(self.size):
+                if score[left] == 0.0:
+                    continue
+                for right in range(self.size):
+                    meat[left][right] += score[left] * score[right]
+        correction = len(clusters) / (len(clusters) - 1)
+        middle = [
+            [
+                sum(bread[row][inner] * meat[inner][column] for inner in range(self.size))
+                for column in range(self.size)
+            ]
+            for row in range(self.size)
+        ]
+        return [
+            [
+                correction
+                * sum(middle[row][inner] * bread[inner][column] for inner in range(self.size))
+                for column in range(self.size)
+            ]
+            for row in range(self.size)
+        ]
+
     def _damped(self, coefficients: Sequence[float], step: Sequence[float]) -> list[float] | None:
         """Halve the Newton step until it raises the penalized likelihood."""
 
@@ -348,6 +432,9 @@ def length_controlled_win_rate(
     The fit needs pairs that differ in length: when every recorded pair compares
     equally long responses there is nothing to attribute to length, so the input is
     refused instead of returning the raw rates under a controlled name.
+
+    `item_id` is the clustering unit of the reported intervals, so an item judged
+    several times widens them instead of counting as several independent verdicts.
     """
 
     if ridge <= 0.0:
@@ -382,6 +469,13 @@ def length_controlled_win_rate(
     coefficients, covariance, iterations, converged = fit.run(max_iterations)
 
     rows = len(records)
+    clusters = _clusters(records, range(rows))
+    if len(clusters) < rows and len(clusters) > fit.size:
+        # Items were judged more than once, so the standard errors cluster on the item.
+        # Below one cluster per coefficient the sandwich has too little rank to invert
+        # the correlation, and the model-based covariance is kept; the reported cluster
+        # count still says how many items the bounds actually rest on.
+        covariance = fit.clustered_covariance(coefficients, covariance, clusters)
     controlled_total = 0.0
     reports: list[SystemWinRate] = []
     for system, index in position.items():
@@ -396,7 +490,7 @@ def length_controlled_win_rate(
             controlled,
             standard_error,
             confidence=confidence,
-            clusters=len(group),
+            clusters=len(_clusters(records, group)),
             observations=len(group),
         )
         reports.append(
@@ -431,7 +525,7 @@ def length_controlled_win_rate(
             coefficients[-1],
             sqrt(covariance[-1][-1]),
             confidence=confidence,
-            clusters=rows,
+            clusters=len(clusters),
             observations=rows,
         ),
         log_length_scale=scale,
