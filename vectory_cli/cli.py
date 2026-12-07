@@ -946,7 +946,10 @@ def run_win_rate(args: argparse.Namespace) -> int:
         "Length-controlled win rates adjust the recorded judge for verbosity; they are not "
         "human-validated quality measurements and do not correct other judge biases."
     )
-    return 0
+    # An unfinished fit exits non-zero: the report is still written so the coefficients
+    # can be inspected, but automation reading the exit status must not take rates the
+    # command itself calls indicative as a finished estimate.
+    return 0 if report.converged else 1
 
 
 def _available(module: str) -> bool:

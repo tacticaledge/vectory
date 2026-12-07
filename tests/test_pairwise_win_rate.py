@@ -277,6 +277,95 @@ def test_equal_length_pairs_cannot_be_length_controlled():
 
 
 @pytest.mark.parametrize(
+    "ratios",
+    [
+        # One system, always answering at twice the baseline length.
+        {"a": 2.0},
+        # Two systems, each at its own fixed ratio: still a per-system constant.
+        {"a": 2.0, "b": 0.5},
+    ],
+)
+def test_a_fixed_length_ratio_per_system_cannot_be_length_controlled(ratios):
+    # With no variation inside any system, the length coefficient and the intercepts
+    # explain the same thing: the ridge penalty alone would decide how much of each
+    # margin to call length, so there is no equal-length counterfactual to report.
+    records = [
+        {
+            "system": system,
+            "preference": 1.0 if index % 4 else 0.0,
+            "candidate_length": BASELINE_LENGTH * ratio,
+            "baseline_length": BASELINE_LENGTH,
+            "item_id": f"q{index}",
+        }
+        for system, ratio in ratios.items()
+        for index in range(12)
+    ]
+    with pytest.raises(ValueError, match="more than one length ratio"):
+        length_controlled_win_rate(records)
+
+
+def test_one_length_ratio_reached_at_different_lengths_is_still_one_ratio():
+    # Every pair doubles the baseline, measured at lengths whose log ratios differ by
+    # floating-point rounding alone. Treating that as variation would read the rounding
+    # as evidence about length and report a ridge-determined rate as a controlled one.
+    records = [
+        {
+            "system": "a",
+            "preference": 1.0 if index % 4 else 0.0,
+            "candidate_length": 200.0 * 2**index,
+            "baseline_length": 100.0 * 2**index,
+            "item_id": f"q{index}",
+        }
+        for index in range(12)
+    ]
+    with pytest.raises(ValueError, match="more than one length ratio"):
+        length_controlled_win_rate(records)
+
+
+def test_one_system_at_a_fixed_ratio_is_extrapolated_from_a_system_that_varies():
+    # Both systems are judged on length alone, but "fixed" always answers at twice the
+    # baseline length, so its own verdicts cannot separate length from quality. The
+    # shared length coefficient is still identified by "varied", so the fit runs and
+    # reaches "fixed" by extrapolating that coefficient rather than by letting the
+    # ridge penalty keep its raw margin.
+    rng = Random(3)
+    records = []
+    for item in range(150):
+        longer_wins = rng.random() < 0.8
+        records.append(
+            {
+                "system": "fixed",
+                "preference": 1.0 if longer_wins else 0.0,
+                "candidate_length": BASELINE_LENGTH * 2.0,
+                "baseline_length": BASELINE_LENGTH,
+                "item_id": f"q{item}",
+            }
+        )
+        gap = rng.uniform(-1.0, 1.0)
+        records.append(
+            {
+                "system": "varied",
+                "preference": 1.0 if (gap > 0.0) == (rng.random() < 0.8) else 0.0,
+                "candidate_length": BASELINE_LENGTH * exp(gap),
+                "baseline_length": BASELINE_LENGTH,
+                "item_id": f"q{item}",
+            }
+        )
+    report = length_controlled_win_rate(records)
+    rates = {system.system: system for system in report.systems}
+
+    assert report.converged
+    assert report.length_bias.low > 0.0
+    assert rates["fixed"].raw_win_rate > 0.7
+    # Neither system deserves better than an even match once length is held fixed.
+    assert abs(rates["fixed"].length_controlled_win_rate - 0.5) < 0.15
+    assert rates["fixed"].length_controlled_delta < -0.15
+    assert rates["fixed"].length_controlled_interval.low < 0.5 < (
+        rates["fixed"].length_controlled_interval.high
+    )
+
+
+@pytest.mark.parametrize(
     "records,arguments",
     [
         ([], {}),

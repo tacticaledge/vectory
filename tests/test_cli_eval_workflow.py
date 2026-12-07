@@ -1673,6 +1673,7 @@ def test_win_rate_report_is_byte_identical_across_runs(tmp_path):
 
 def test_win_rate_reads_recorded_lengths_and_reports_an_unfinished_fit(tmp_path, capsys):
     comparisons = tmp_path / "comparisons.jsonl"
+    report_path = tmp_path / "win-rate.json"
     write_jsonl(
         comparisons,
         [
@@ -1700,13 +1701,19 @@ def test_win_rate_reads_recorded_lengths_and_reports_an_unfinished_fit(tmp_path,
             "1e-9",
             "--max-iterations",
             "3",
+            "--out",
+            str(report_path),
         ]
-    ) == 0
+    # An unfinished fit is not an estimate, so the command fails instead of letting a
+    # pipeline read the exit status as a finished one. The report is still written for
+    # inspection, and it records that the fit did not converge.
+    ) == 1
 
+    assert json.loads(report_path.read_text(encoding="utf-8"))["converged"] is False
     output = capsys.readouterr().out
     assert "Fit stopped at the 3-iteration cap and did not converge" in output
-    # An unfinished fit is not an estimate: the caveat comes before the rates it is
-    # about, so a reader who stops at the first rate has already seen it.
+    # The caveat comes before the rates it is about, so a reader who stops at the
+    # first rate has already seen it.
     assert output.index("did not converge") < output.index("Length bias")
     assert output.index("did not converge") < output.index("All comparisons:")
 
