@@ -309,11 +309,6 @@ def get_theme_css(theme: Theme) -> str:
         max-width: 100% !important;
     }}
 
-    /* Prevent sidebar collapse animation jank */
-    [data-testid="stSidebarCollapsedControl"] {{
-        display: none !important;
-    }}
-
     /* Fixed font sizes to prevent text jumping */
     .stApp {{
         font-family: var(--theme-font-sans) !important;
@@ -949,17 +944,9 @@ def get_theme_css(theme: Theme) -> str:
     }}
 
     /* === Hide Default Streamlit Elements === */
-    /* Hide the default logo container */
-    [data-testid="stLogo"] {{
-        display: none !important;
-    }}
 
-    /* Hide the collapse button */
-    [data-testid="stSidebarCollapseButton"] {{
-        display: none !important;
-    }}
 
-    /* === Replace "app" with "⚡ Vectory" in sidebar nav === */
+    /* === Replace "app" with "Vectory" in sidebar nav === */
     /* Target the first nav item (app) and restyle it */
     [data-testid="stSidebarNav"] li:first-child a {{
         font-size: 0 !important;
@@ -967,7 +954,7 @@ def get_theme_css(theme: Theme) -> str:
     }}
 
     [data-testid="stSidebarNav"] li:first-child a::before {{
-        content: "⚡ Vectory";
+        content: "Vectory";
         font-size: 1.2rem !important;
         font-weight: 700 !important;
         color: {theme.text_primary} !important;
@@ -996,10 +983,8 @@ def get_theme_css(theme: Theme) -> str:
         overflow: visible !important;
     }}
 
-    /* Hide the toggle/collapse button */
-    [data-testid="stSidebarNavCollapseIcon"],
-    [data-testid="collapsedControl"],
-    button[kind="headerNoPadding"] {{
+    /* Keep the page list expanded without hiding sidebar open/close controls. */
+    [data-testid="stSidebarNavCollapseIcon"] {{
         display: none !important;
     }}
 
@@ -1083,8 +1068,8 @@ def get_theme_css(theme: Theme) -> str:
         display: none !important;
     }}
 
-    /* Hide "Made with Streamlit" in main content */
-    [data-testid="stToolbar"] {{
+    /* Keep native logo and sidebar controls available, including on mobile. */
+    [data-testid="stMainMenuButton"] {{
         display: none !important;
     }}
 

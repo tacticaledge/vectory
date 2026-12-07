@@ -12,6 +12,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from components.branding import brand_icon
 from components.intervals import format_interval
 from components.models import init_session_state
 from components.ui import (
@@ -39,7 +40,7 @@ from components.vectory_benchmark.trace_parser import load_submission_payload
 
 st.set_page_config(
     page_title="Vectory Benchmark | Vectory",
-    page_icon="🧭",
+    page_icon=brand_icon(),
     layout="wide",
     initial_sidebar_state="expanded",
 )

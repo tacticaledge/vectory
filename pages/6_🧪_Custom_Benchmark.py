@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from components.branding import brand_icon
 from components.models import init_session_state, EvalTaskType
 from components.document_loader import load_file, load_files, infer_columns
 from components.ui import (
@@ -53,7 +54,7 @@ else:
 # Get available models (doesn't require PyTorch)
 AVAILABLE_MODELS = get_available_models()
 
-st.set_page_config(page_title="Custom Benchmark | Vectory", page_icon="🧪", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Custom Benchmark | Vectory", page_icon=brand_icon(), layout="wide", initial_sidebar_state="expanded")
 init_session_state(st)
 inject_custom_css()
 

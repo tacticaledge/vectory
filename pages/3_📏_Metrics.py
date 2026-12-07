@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from components.branding import brand_icon
 from components.models import init_session_state, ColumnMapping, DataSourceType
 from components.evaluators.metrics import (
     ExactMatchEvaluator,
@@ -30,7 +31,7 @@ from components.ui import (
     sidebar_logo,
 )
 
-st.set_page_config(page_title="Metrics | Vectory", page_icon="📏", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Metrics | Vectory", page_icon=brand_icon(), layout="wide", initial_sidebar_state="expanded")
 init_session_state(st)
 inject_custom_css()
 

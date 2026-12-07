@@ -7,12 +7,13 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from components.branding import brand_icon
 from components.models import init_session_state
 from components.ui import inject_custom_css, section_header
 
 st.set_page_config(
     page_title="Start | Vectory",
-    page_icon="🚀",
+    page_icon=brand_icon(),
     layout="wide",
     initial_sidebar_state="expanded",
 )

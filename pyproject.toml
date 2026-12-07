@@ -88,3 +88,6 @@ version = { attr = "components.__version__" }
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.setuptools.package-data]
+components = ["assets/*.svg", "assets/*.png"]
