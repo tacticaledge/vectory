@@ -25,13 +25,16 @@ jobs:
           python-version: "3.12"
 
       - name: Install build tools
-        run: python -m pip install --upgrade pip build twine
+        run: python -m pip install --upgrade pip build twine 'Pillow>=10.4.0'
 
       - name: Build distributions
         run: python -m build
 
       - name: Validate distributions
         run: python -m twine check dist/*
+
+      - name: Verify bundled branding from distributions
+        run: python scripts/check_branding_distribution.py dist
 
       - name: Upload distributions
         uses: actions/upload-artifact@v4
