@@ -20,6 +20,7 @@ from components.evaluators.rag_metrics import (
     aggregate_retrieval_scores,
     parse_document_ids,
     parse_relevance,
+    retrieval_inputs_fingerprint,
     score_retrieval_query,
     score_retrieval_records,
 )
@@ -360,33 +361,134 @@ class TestMetricsPageSection:
         assert "score_retrieval_records(" in source
         assert "aggregate_retrieval_scores(" in source
 
-    def test_scores_survive_the_next_rerun(self):
-        # Streamlit reruns the whole script on every interaction, so results rendered
-        # inside the button branch vanish on the next click. Score once, then interact
-        # again and require the table and its download button to still be there.
+    @staticmethod
+    def scored_app(dataset=None):
+        """Run the page over a dataset and click Score Retrieval once."""
         app_test = pytest.importorskip("streamlit.testing.v1").AppTest
         app = app_test.from_file(str(METRICS_PAGE), default_timeout=60)
-        app.session_state["dataset"] = pd.DataFrame(
-            {
-                "retrieved_ids": ["d1,d2", "d3,d1"],
-                "relevant_ids": ["d1", "d9"],
-            }
+        app.session_state["dataset"] = (
+            dataset
+            if dataset is not None
+            else pd.DataFrame(
+                {
+                    "retrieved_ids": ["d1,d2", "d3,d1"],
+                    "relevant_ids": ["d1", "d9"],
+                }
+            )
         )
         app.run()
         app.button(key="rag_run").click().run()
-
         assert not app.exception
-        assert app.dataframe
-        assert any("Retrieval Scores" in button.label for button in app.download_button)
+        return app
+
+    @staticmethod
+    def shows_scores(app):
+        return bool(app.dataframe) and any(
+            "Retrieval Scores" in button.label for button in app.download_button
+        )
+
+    def test_scores_survive_the_next_rerun(self):
+        # Streamlit reruns the whole script on every interaction, so results rendered
+        # inside the button branch vanish on the next click. Score once, then interact
+        # with something else and require the table and its download button to still be
+        # there.
+        app = self.scored_app()
+
+        assert self.shows_scores(app)
         saved = app.session_state["evaluation_results"]["rag_retrieval"]
         assert saved["report"]["scored_queries"] == 2
+
+        app.checkbox[0].check().run()  # a rule-based metric, not a retrieval input
+
+        assert not app.exception
+        assert app.button(key="rag_run").value is False  # this rerun was not a rescore
+        assert self.shows_scores(app)
+
+    def test_a_new_cutoff_drops_the_scores_it_did_not_produce(self):
+        # The saved report was computed at one k. Moving the cutoff without rescoring
+        # must not leave the old means on screen as this selection's results.
+        app = self.scored_app()
 
         app.number_input(key="rag_k").set_value(2).run()
 
         assert not app.exception
-        assert app.button(key="rag_run").value is False  # this rerun was not a rescore
-        assert app.dataframe
-        assert any("Retrieval Scores" in button.label for button in app.download_button)
+        assert "rag_retrieval" not in app.session_state["evaluation_results"]
+        assert not self.shows_scores(app)
+        assert any("changed since the last run" in message.value for message in app.info)
+
+    def test_changing_the_id_columns_drops_the_scores(self):
+        app = self.scored_app(
+            pd.DataFrame(
+                {
+                    "retrieved_ids": ["d1,d2"],
+                    "other_retrieved_ids": ["d2,d1"],
+                    "relevant_ids": ["d1"],
+                }
+            )
+        )
+
+        app.selectbox(key="rag_retrieved_col").set_value("other_retrieved_ids").run()
+
+        assert not app.exception
+        assert "rag_retrieval" not in app.session_state["evaluation_results"]
+        assert not self.shows_scores(app)
+
+    def test_a_new_dataset_drops_the_scores_of_the_old_one(self):
+        # Session state outlives an upload, so scores of the replaced dataset must go
+        # with it rather than be read as the new dataset's.
+        app = self.scored_app()
+
+        app.session_state["dataset"] = pd.DataFrame(
+            {
+                "retrieved_ids": ["d4,d5", "d6,d7"],
+                "relevant_ids": ["d4", "d6"],
+            }
+        )
+        app.run()
+
+        assert not app.exception
+        assert "rag_retrieval" not in app.session_state["evaluation_results"]
+        assert not self.shows_scores(app)
+
+
+class TestRetrievalInputsFingerprint:
+    """Tests for recognizing the inputs a saved report describes."""
+
+    RECORDS = [
+        {"query_id": "q1", "retrieved_ids": ["d1", "d2"], "relevant_ids": ["d1"]},
+        {"query_id": "q2", "retrieved_ids": ["d3"], "relevant_ids": ["d3"]},
+    ]
+
+    def fingerprint(self, records=None, **options):
+        return retrieval_inputs_fingerprint(
+            self.RECORDS if records is None else records, k=3, **options
+        )
+
+    def test_same_inputs_fingerprint_the_same(self):
+        assert self.fingerprint() == self.fingerprint([dict(r) for r in self.RECORDS])
+
+    def test_unused_columns_do_not_change_the_fingerprint(self):
+        extra = [{**record, "query": "ignored"} for record in self.RECORDS]
+
+        assert self.fingerprint(extra) == self.fingerprint()
+
+    def test_a_different_cutoff_fingerprints_differently(self):
+        assert retrieval_inputs_fingerprint(self.RECORDS, k=5) != self.fingerprint()
+
+    def test_different_rows_fingerprint_differently(self):
+        changed = [dict(self.RECORDS[0], relevant_ids=["d2"]), self.RECORDS[1]]
+        dropped = self.RECORDS[:1]
+
+        assert self.fingerprint(changed) != self.fingerprint()
+        assert self.fingerprint(dropped) != self.fingerprint()
+
+    def test_different_columns_fingerprint_differently(self):
+        records = [{"a": ["d1"], "b": ["d1"], "relevant_ids": ["d1"]}]
+
+        assert self.fingerprint(records, retrieved_field="a") != self.fingerprint(
+            records, retrieved_field="b"
+        )
+        assert self.fingerprint() != self.fingerprint(id_field="query_id")
 
 
 if __name__ == "__main__":

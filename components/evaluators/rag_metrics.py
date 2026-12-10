@@ -7,6 +7,8 @@ Includes retrieval quality metrics and generation faithfulness evaluation.
 
 from typing import List, Optional, Dict, Any
 from .base import BaseEvaluator
+import hashlib
+import json
 import math
 import numpy as np
 
@@ -596,6 +598,31 @@ def aggregate_retrieval_scores(scores: List[Dict[str, Any]]) -> dict:
         "mrr": mean("reciprocal_rank"),
         "mean_ndcg_at_k": mean("ndcg_at_k"),
     }
+
+
+def retrieval_inputs_fingerprint(
+    records: List[Dict[str, Any]],
+    retrieved_field: str = DEFAULT_RETRIEVED_FIELD,
+    relevant_field: str = DEFAULT_RELEVANT_FIELD,
+    k: int = 5,
+    id_field: Optional[str] = None,
+) -> str:
+    """Fingerprint the inputs a retrieval report was scored from.
+
+    A report describes only the rows, columns, and cutoff it was computed over. A caller
+    that keeps a report between interactions - the Metrics page keeps one in session
+    state, which outlives the dataset that produced it - compares this fingerprint with
+    the current selection and drops the report once the two differ, so an earlier run is
+    never read as the current one. Unchanged inputs always fingerprint the same, so a
+    rerun that selects the same columns and cutoff keeps its scores.
+    """
+    fields = [retrieved_field, relevant_field] + ([id_field] if id_field else [])
+    digest = hashlib.sha256()
+    digest.update(json.dumps([k, fields], default=str).encode("utf-8"))
+    for record in records:
+        cells = [record.get(field) for field in fields]
+        digest.update(json.dumps(cells, default=str).encode("utf-8"))
+    return digest.hexdigest()
 
 
 def get_rag_evaluators() -> dict:

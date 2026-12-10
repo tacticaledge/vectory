@@ -14,6 +14,7 @@ from components.eval_workflow import dataframe_to_records
 from components.models import init_session_state, ColumnMapping, DataSourceType
 from components.evaluators.rag_metrics import (
     aggregate_retrieval_scores,
+    retrieval_inputs_fingerprint,
     score_retrieval_records,
 )
 from components.evaluators.metrics import (
@@ -108,29 +109,43 @@ with st.expander("🔎 RAG Retrieval Metrics — precision@k, recall@k, MRR, NDC
 
     query_id_col = st.selectbox("Query id column (optional)", ["(row number)"] + columns, key="rag_id_col")
 
+    rag_options = {
+        "retrieved_field": retrieved_col,
+        "relevant_field": relevant_col,
+        "k": int(rag_k),
+        "id_field": None if query_id_col == "(row number)" else query_id_col,
+    }
+    rag_records = dataframe_to_records(df)
+    rag_fingerprint = retrieval_inputs_fingerprint(rag_records, **rag_options)
+
     if st.button("🔎 Score Retrieval", key="rag_run", width="stretch"):
         try:
-            query_scores = score_retrieval_records(
-                dataframe_to_records(df),
-                retrieved_field=retrieved_col,
-                relevant_field=relevant_col,
-                k=int(rag_k),
-                id_field=None if query_id_col == "(row number)" else query_id_col,
-            )
+            query_scores = score_retrieval_records(rag_records, **rag_options)
         except ValueError as error:
             st.error(f"Could not score retrieval: {error}")
         else:
             # Keep the aggregate report beside the rows so the saved results can be shown
-            # again without rescoring the dataset.
+            # again without rescoring the dataset, and the fingerprint of the rows,
+            # columns, and cutoff they describe so they are never shown beside another.
             st.session_state.evaluation_results["rag_retrieval"] = {
                 "report": aggregate_retrieval_scores(query_scores),
                 "scores": pd.DataFrame(query_scores),
+                "fingerprint": rag_fingerprint,
             }
 
     # Streamlit reruns this script on every interaction, so the scores are rendered from
     # session state rather than inside the button branch: the cards, the table, and the
     # download button survive the next click instead of disappearing with it.
     saved_retrieval = st.session_state.evaluation_results.get("rag_retrieval")
+    if saved_retrieval and saved_retrieval.get("fingerprint") != rag_fingerprint:
+        # Session state outlives the dataset that filled it, so scores from another
+        # dataset, column pair, or cutoff would otherwise be read as this selection's.
+        del st.session_state.evaluation_results["rag_retrieval"]
+        saved_retrieval = None
+        st.info(
+            "The dataset or the scoring options changed since the last run, so those "
+            "scores no longer describe this selection. Score retrieval again."
+        )
     if saved_retrieval:
         rag_report = saved_retrieval["report"]
         rag_scores_df = saved_retrieval["scores"]
