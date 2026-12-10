@@ -55,13 +55,19 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
    Each criterion is one atomic yes/no item with an id, text, and numeric weight; add `"polarity": "negative"` for a penalty item. The score is the clipped weighted fraction over the criteria the judge resolved, and skipped, repeated, or unparseable items are reported as `unknown` instead of counted as met. Report the criteria the dataset fails most often, which the report ranks for you, and use them to choose the next fix or the next failure mode to promote.
 
-9. For agent reliability and proof-grounded release checks, also run `vectory gate` on Vectory Benchmark traces.
+9. If the failures look like retrieval, not generation, score the ranking itself:
 
-10. If the question is whether the agent took the expected tool path, give the task a `reference_trajectory` and read the trajectory metrics in `scores.json`: `trajectory_exact_match`, `trajectory_in_order_recall` (longest common subsequence over the reference length, so extra interleaved calls are tolerated), `trajectory_any_order_recall` (multiset, so repeated reference calls must repeat in the trace), `trajectory_precision`, and `redundant_call_rate`. Put volatile argument fields such as timestamps in `ignored_tool_args` instead of loosening the reference. Quote these as path diagnostics; they are not folded into the Vectory Score and never replace outcome checks.
+   `vectory rag QUERIES -k K --out RAG_REPORT --scores-out RAG_SCORES`
 
-11. When reliability under repetition matters, submit several runs per `task_id` to `vectory benchmark`. The leaderboard and report bundle then add unbiased `pass@k` and `pass^k`; quote `pass^k`, success on every one of `k` tries, for production readiness, and say which `k` and how many repeated tasks it covers.
+   Each row needs the ids the retriever returned, best first, and the ids a human marked relevant, as a JSON list or a comma-separated string; name the columns with `--retrieved-column` and `--relevant-column`. The report gives precision@k, recall@k, MRR, and NDCG@k, and `--scores-out` gives the same per query with the rank of the first relevant hit. All four are measured over the same top-k window, so say which `k` you used; a query whose first relevant document ranks below it scores zero everywhere. Grade a relevant id as `doc:3` to weight it above a `doc:1` in NDCG. Queries with no relevant ids are reported as unscored and stay out of the means. Read low recall as a missing document and low MRR or NDCG as a ranking problem, and treat both as retrieval diagnostics rather than answer quality.
 
-12. Report every pass rate with its interval. `vectory benchmark` prints Pass@1 as `point [lo, hi] (95%)` and writes `pass_rate.json` in the report bundle; the interval clusters on each agent, model, and task, so repeated runs of one task do not count as independent evidence. Say how many task executions and runs the interval covers, and read a wide interval as a request for more runs rather than as a failing agent; a `[0.000, 1.000]` interval means one task execution carried the whole rate.
+10. For agent reliability and proof-grounded release checks, also run `vectory gate` on Vectory Benchmark traces.
+
+11. If the question is whether the agent took the expected tool path, give the task a `reference_trajectory` and read the trajectory metrics in `scores.json`: `trajectory_exact_match`, `trajectory_in_order_recall` (longest common subsequence over the reference length, so extra interleaved calls are tolerated), `trajectory_any_order_recall` (multiset, so repeated reference calls must repeat in the trace), `trajectory_precision`, and `redundant_call_rate`. Put volatile argument fields such as timestamps in `ignored_tool_args` instead of loosening the reference. Quote these as path diagnostics; they are not folded into the Vectory Score and never replace outcome checks.
+
+12. When reliability under repetition matters, submit several runs per `task_id` to `vectory benchmark`. The leaderboard and report bundle then add unbiased `pass@k` and `pass^k`; quote `pass^k`, success on every one of `k` tries, for production readiness, and say which `k` and how many repeated tasks it covers.
+
+13. Report every pass rate with its interval. `vectory benchmark` prints Pass@1 as `point [lo, hi] (95%)` and writes `pass_rate.json` in the report bundle; the interval clusters on each agent, model, and task, so repeated runs of one task do not count as independent evidence. Say how many task executions and runs the interval covers, and read a wide interval as a request for more runs rather than as a failing agent; a `[0.000, 1.000]` interval means one task execution carried the whole rate.
 
 ## Preserve these invariants
 
@@ -81,6 +87,7 @@ exporter's completeness declaration outside agent control. See
 - Require both true-pass rate and true-fail rate. Inspect per-class precision and recall, not raw agreement alone.
 - Quote rates with their confidence interval and the number of items behind it, and cluster repeated samples of one item instead of counting them as independent observations.
 - Treat rubric criterion scores as diagnostics. Gate releases on a binary judge validated against held-out human labels.
+- Treat retrieval metrics as ranking diagnostics, always stated with their `k`. They say which documents were available and how they were ordered, never whether the generated answer used them.
 - Do not claim review, validation, or production readiness that did not happen.
 - Re-run expert alignment after material model, prompt, tool, or policy changes.
 - Keep sensitive traces local unless the user explicitly authorizes an external model or service.

@@ -7,6 +7,9 @@ Includes retrieval quality metrics and generation faithfulness evaluation.
 
 from typing import List, Optional, Dict, Any
 from .base import BaseEvaluator
+import hashlib
+import json
+import math
 import numpy as np
 
 try:
@@ -403,6 +406,260 @@ class AnswerCompletenessEvaluator(BaseEvaluator):
             "covered_keywords": len(covered),
             "missing_keywords": list(query_keywords - covered),
         }
+
+
+# ============================================================================
+# Dataset-level retrieval scoring
+# ============================================================================
+
+# The ranking metrics every scored query carries, in reporting order.
+RETRIEVAL_METRIC_KEYS = ("precision_at_k", "recall_at_k", "reciprocal_rank", "ndcg_at_k")
+
+DEFAULT_RETRIEVED_FIELD = "retrieved_ids"
+DEFAULT_RELEVANT_FIELD = "relevant_ids"
+
+
+def _split_cell(text: str) -> List[Any]:
+    """Split one text cell into its document ids.
+
+    A CSV column holds either a comma-separated string or the JSON text of a list, which
+    is what a CSV export of a JSON dataset writes. Bracketed text is therefore decoded as
+    JSON first, so its ids arrive whole instead of carrying the brackets and quotes that
+    comma splitting would leave on them. The decoded entries are returned as they were
+    written, so a non-scalar entry is refused by the caller rather than stringified into
+    an id that names no document. Text that only looks like a list, such as an id pair of
+    the form ``"[a],[b]"``, does not decode and is split on its commas as before.
+    """
+    stripped = text.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        try:
+            decoded = json.loads(stripped)
+        except ValueError:
+            pass
+        else:
+            if isinstance(decoded, list):
+                return decoded
+    return text.split(",")
+
+
+def parse_document_ids(value: Any) -> List[str]:
+    """Normalize one retrieved or relevant cell into an ordered list of document ids.
+
+    A JSON record carries a list, a CSV column carries a comma-separated string or the
+    JSON text of a list, and a missing cell carries null or NaN. Blank entries are
+    dropped. An id containing a comma is refused instead of being split into two ids that
+    name no document, and so is an entry that is not a text or numeric identifier: a
+    nested object or list names no document either, and stringifying it would invent an id
+    that silently matches nothing and lowers every metric.
+    """
+    if value is None:
+        return []
+    if isinstance(value, float) and value != value:  # a missing cell arrives as NaN
+        return []
+    items = value if isinstance(value, (list, tuple)) else _split_cell(str(value))
+    ids = []
+    for item in items:
+        if not isinstance(item, (str, int, float)) or (
+            isinstance(item, float) and item != item  # a missing entry arrives as NaN
+        ):
+            raise ValueError(
+                f"Document id {item!r} is not a text or numeric identifier, so it names "
+                "no document"
+            )
+        identifier = str(item).strip()
+        if not identifier:
+            continue
+        if "," in identifier:
+            raise ValueError(
+                f"Document id {identifier!r} contains a comma, which separates ids"
+            )
+        ids.append(identifier)
+    return ids
+
+
+def parse_relevance(value: Any) -> Dict[str, float]:
+    """Return the graded relevance of each relevant document id.
+
+    ``"doc1:3,doc2"`` grades doc1 at 3 and falls back to binary relevance for doc2. A
+    trailing segment that is not a number stays part of the id, so a namespaced id such
+    as ``"policy:refunds"`` is not mistaken for a grade. A numeric last segment is always
+    read as the grade, which is what makes a label mean one thing: an id that itself ends
+    in a number, such as ``"policy:2024"``, is written with its grade spelled out, as
+    ``"policy:2024:1"``. Grades of zero or less mark a judged but non-relevant document
+    and are dropped, because none of these metrics rewards retrieving one.
+
+    Nothing here looks at what the retriever returned: the ground truth has to mean the
+    same thing whatever the system under evaluation did, or two runs over one dataset
+    would not be comparable.
+
+    A document labelled more than once keeps its highest positive grade, so a label list
+    and the same labels in another order grade the dataset identically instead of letting
+    whichever duplicate was written last decide NDCG.
+    """
+    grades: Dict[str, float] = {}
+    for identifier in parse_document_ids(value):
+        document, separator, grade = identifier.rpartition(":")
+        document = document.strip()
+        if not separator or not document:
+            document, relevance = identifier, 1.0
+        else:
+            try:
+                relevance = float(grade)
+            except ValueError:
+                document, relevance = identifier, 1.0
+            else:
+                if not math.isfinite(relevance):
+                    raise ValueError(
+                        f"Relevance grade in {identifier!r} must be a finite number"
+                    )
+        if relevance > 0:
+            grades[document] = max(grades.get(document, relevance), relevance)
+    return grades
+
+
+def score_retrieval_query(output: Any, reference: Any, k: int = 5) -> dict:
+    """Score one query's ranking with precision@k, recall@k, reciprocal rank and NDCG@k.
+
+    All four metrics are measured over the same top-k window, so a query whose first
+    relevant document ranks below k scores zero on every one of them instead of being
+    credited for a hit nobody saw. Precision divides by the number of documents actually
+    returned, so a short ranking is not penalized for the slots it left empty.
+
+    A query with no relevant ids is left unscored, with every metric null: with an empty
+    ground truth there is nothing to be precise about, and scoring it zero or one would
+    move the dataset means reported beside it.
+    """
+    if not isinstance(k, int) or isinstance(k, bool) or k < 1:
+        raise ValueError("k must be an integer of at least 1")
+
+    returned = parse_document_ids(output)
+    # A document returned twice is one document: keep its best position so a repeated id
+    # cannot earn precision or gain twice, and report how many repeats were collapsed.
+    ranking = list(dict.fromkeys(returned))
+    grades = parse_relevance(reference)
+    top_k = ranking[:k]
+    row = {
+        "k": k,
+        "retrieved": len(ranking),
+        "duplicate_retrieved": len(returned) - len(ranking),
+        "retrieved_in_top_k": len(top_k),
+        "relevant": len(grades),
+        "relevant_in_top_k": sum(1 for document in top_k if document in grades),
+        "first_relevant_rank": None,
+        "scored": bool(grades),
+    }
+    if not grades:
+        row.update({key: None for key in RETRIEVAL_METRIC_KEYS})
+        return row
+
+    # Reuse the evaluators so the CLI, the app, and the library share one implementation
+    # of the ranking math. Their contract is comma-separated text, which is why an id
+    # containing a comma is refused above.
+    ranking_text = ",".join(ranking)
+    relevant_text = ",".join(grades)
+    graded_text = ",".join(f"{document}:{grade:g}" for document, grade in grades.items())
+    precision = RetrievalPrecisionEvaluator(k=k).evaluate_single(ranking_text, relevant_text)
+    recall = RetrievalRecallEvaluator(k=k).evaluate_single(ranking_text, relevant_text)
+    # The reciprocal rank scans the whole list it is given, so it sees the top-k window only.
+    rank = MRREvaluator().evaluate_single(",".join(top_k), relevant_text)
+    ndcg = NDCGEvaluator(k=k).evaluate_single(ranking_text, graded_text)
+    row.update(
+        {
+            "precision_at_k": precision["precision_at_k"],
+            "recall_at_k": recall["recall_at_k"],
+            "reciprocal_rank": rank["mrr"],
+            "ndcg_at_k": ndcg["ndcg_at_k"],
+            "first_relevant_rank": rank["first_relevant_rank"],
+        }
+    )
+    return row
+
+
+def score_retrieval_records(
+    records: List[Dict[str, Any]],
+    retrieved_field: str = DEFAULT_RETRIEVED_FIELD,
+    relevant_field: str = DEFAULT_RELEVANT_FIELD,
+    k: int = 5,
+    id_field: Optional[str] = None,
+) -> List[dict]:
+    """Score every query in a loaded dataset, keeping the dataset's row order."""
+    rows = []
+    for index, record in enumerate(records):
+        missing = [field for field in (retrieved_field, relevant_field) if field not in record]
+        if missing:
+            raise ValueError(
+                f"Row {index} has no {' or '.join(repr(field) for field in missing)} "
+                f"column; available columns: {', '.join(sorted(map(str, record)))}"
+            )
+        row: Dict[str, Any] = {"index": index}
+        if id_field:
+            row["id"] = record.get(id_field)
+        row.update(score_retrieval_query(record[retrieved_field], record[relevant_field], k=k))
+        rows.append(row)
+    return rows
+
+
+def aggregate_retrieval_scores(scores: List[Dict[str, Any]]) -> dict:
+    """Average each retrieval metric over the queries that carried a ground truth.
+
+    MRR is the mean of the per-query reciprocal ranks, so a query with no relevant
+    document inside the top k contributes a zero instead of being skipped. The report is
+    derived only from the supplied scores and carries no timestamps, so two runs over the
+    same dataset produce byte-identical JSON.
+    """
+    rows = list(scores)
+    cutoffs = {row["k"] for row in rows}
+    if len(cutoffs) > 1:
+        raise ValueError(
+            "All query scores must share one k; averaging different cutoffs would "
+            f"report a mean of unrelated metrics (found: {sorted(cutoffs)})"
+        )
+    scored = [row for row in rows if row.get("scored")]
+
+    def mean(key: str) -> Optional[float]:
+        values = [float(row[key]) for row in scored]
+        return sum(values) / len(values) if values else None
+
+    return {
+        "schema_version": "1.0",
+        "k": cutoffs.pop() if cutoffs else None,
+        "queries": len(rows),
+        "scored_queries": len(scored),
+        "unscored_queries": len(rows) - len(scored),
+        "queries_without_retrieved_ids": sum(1 for row in scored if not row["retrieved"]),
+        "queries_without_relevant_in_top_k": sum(
+            1 for row in scored if not row["relevant_in_top_k"]
+        ),
+        "mean_precision_at_k": mean("precision_at_k"),
+        "mean_recall_at_k": mean("recall_at_k"),
+        "mrr": mean("reciprocal_rank"),
+        "mean_ndcg_at_k": mean("ndcg_at_k"),
+    }
+
+
+def retrieval_inputs_fingerprint(
+    records: List[Dict[str, Any]],
+    retrieved_field: str = DEFAULT_RETRIEVED_FIELD,
+    relevant_field: str = DEFAULT_RELEVANT_FIELD,
+    k: int = 5,
+    id_field: Optional[str] = None,
+) -> str:
+    """Fingerprint the inputs a retrieval report was scored from.
+
+    A report describes only the rows, columns, and cutoff it was computed over. A caller
+    that keeps a report between interactions - the Metrics page keeps one in session
+    state, which outlives the dataset that produced it - compares this fingerprint with
+    the current selection and drops the report once the two differ, so an earlier run is
+    never read as the current one. Unchanged inputs always fingerprint the same, so a
+    rerun that selects the same columns and cutoff keeps its scores.
+    """
+    fields = [retrieved_field, relevant_field] + ([id_field] if id_field else [])
+    digest = hashlib.sha256()
+    digest.update(json.dumps([k, fields], default=str).encode("utf-8"))
+    for record in records:
+        cells = [record.get(field) for field in fields]
+        digest.update(json.dumps(cells, default=str).encode("utf-8"))
+    return digest.hexdigest()
 
 
 def get_rag_evaluators() -> dict:

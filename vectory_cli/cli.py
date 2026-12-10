@@ -892,6 +892,47 @@ def run_score_rubric(args: argparse.Namespace) -> int:
     return 0
 
 
+def _metric_text(value: object) -> str:
+    """Format one retrieval metric, keeping an unscored dataset distinguishable from zero."""
+    return f"{value:.3f}" if isinstance(value, float) else "n/a"
+
+
+def run_rag_metrics(args: argparse.Namespace) -> int:
+    from components.evaluators.rag_metrics import (
+        aggregate_retrieval_scores,
+        score_retrieval_records,
+    )
+
+    records = _load_records(args.dataset)
+    scores = score_retrieval_records(
+        records,
+        retrieved_field=args.retrieved_column,
+        relevant_field=args.relevant_column,
+        k=args.k,
+        id_field=args.id_column,
+    )
+    report = aggregate_retrieval_scores(scores)
+    if args.out:
+        _write_json(args.out, report)
+        print(f"Wrote retrieval report: {args.out}")
+    if args.scores_out:
+        _write_jsonl(args.scores_out, scores)
+        print(f"Wrote per-query retrieval scores: {args.scores_out}")
+    print(f"Queries: {report['scored_queries']} scored of {report['queries']} (k={args.k})")
+    if report["unscored_queries"]:
+        print(f"Unscored queries with no relevant ids: {report['unscored_queries']}")
+    print(f"Precision@{args.k}: {_metric_text(report['mean_precision_at_k'])}")
+    print(f"Recall@{args.k}: {_metric_text(report['mean_recall_at_k'])}")
+    print(f"MRR: {_metric_text(report['mrr'])}")
+    print(f"NDCG@{args.k}: {_metric_text(report['mean_ndcg_at_k'])}")
+    print(
+        f"Queries with no relevant document in the top {args.k}: "
+        f"{report['queries_without_relevant_in_top_k']}"
+    )
+    print("Retrieval metrics score the ranking only; they say nothing about the generated answer.")
+    return 0
+
+
 def _available(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
@@ -1248,6 +1289,43 @@ def build_parser() -> argparse.ArgumentParser:
         "--scores-out", type=Path, help="Optional JSONL path for per-response rubric scores."
     )
     rubric_parser.set_defaults(func=run_score_rubric)
+
+    rag_parser = subparsers.add_parser(
+        "rag",
+        help="Score retrieval rankings with precision@k, recall@k, MRR, and NDCG@k.",
+    )
+    rag_parser.add_argument(
+        "dataset",
+        type=Path,
+        help="JSON, JSONL, or CSV of queries with retrieved and relevant document ids.",
+    )
+    rag_parser.add_argument(
+        "--retrieved-column",
+        default="retrieved_ids",
+        help="Column holding the ranked retrieved ids, best first. Default: retrieved_ids.",
+    )
+    rag_parser.add_argument(
+        "--relevant-column",
+        default="relevant_ids",
+        help=(
+            "Column holding the relevant ids, optionally graded as 'doc:3'; an id ending "
+            "in a number needs its grade spelled out, as 'policy:2024:1'. "
+            "Default: relevant_ids."
+        ),
+    )
+    rag_parser.add_argument(
+        "-k", type=int, default=5, help="Rank cutoff to score each query at. Default: 5."
+    )
+    rag_parser.add_argument(
+        "--id-column",
+        default="query_id",
+        help="Optional column naming each query in the per-query scores. Default: query_id.",
+    )
+    rag_parser.add_argument("--out", type=Path, help="Optional JSON aggregate report path.")
+    rag_parser.add_argument(
+        "--scores-out", type=Path, help="Optional JSONL path for per-query retrieval scores."
+    )
+    rag_parser.set_defaults(func=run_rag_metrics)
 
     security_parser = subparsers.add_parser(
         "security-check", help="Check recorded traces for configured canary leaks and disallowed tool calls."

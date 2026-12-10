@@ -1,0 +1,5 @@
+{"query_id": "q1", "query": "How long is the refund window?", "retrieved_ids": ["policy-refunds", "policy-shipping", "faq-returns"], "relevant_ids": ["policy-refunds", "faq-returns"]}
+{"query_id": "q2", "query": "Can I return a gift card?", "retrieved_ids": ["policy-shipping", "faq-returns", "policy-giftcards"], "relevant_ids": ["policy-giftcards"]}
+{"query_id": "q3", "query": "Who pays return shipping?", "retrieved_ids": ["faq-returns", "policy-refunds", "policy-shipping"], "relevant_ids": ["policy-shipping:3", "faq-returns:1"]}
+{"query_id": "q4", "query": "What is the warranty on batteries?", "retrieved_ids": ["policy-refunds", "policy-shipping", "faq-returns"], "relevant_ids": ["policy-warranty"]}
+{"query_id": "q5", "query": "Is the store open on holidays?", "retrieved_ids": ["faq-hours"], "relevant_ids": []}
