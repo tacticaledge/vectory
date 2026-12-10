@@ -419,14 +419,16 @@ DEFAULT_RETRIEVED_FIELD = "retrieved_ids"
 DEFAULT_RELEVANT_FIELD = "relevant_ids"
 
 
-def _split_cell(text: str) -> List[str]:
+def _split_cell(text: str) -> List[Any]:
     """Split one text cell into its document ids.
 
     A CSV column holds either a comma-separated string or the JSON text of a list, which
     is what a CSV export of a JSON dataset writes. Bracketed text is therefore decoded as
     JSON first, so its ids arrive whole instead of carrying the brackets and quotes that
-    comma splitting would leave on them. Text that only looks like a list, such as an id
-    pair of the form ``"[a],[b]"``, does not decode and is split on its commas as before.
+    comma splitting would leave on them. The decoded entries are returned as they were
+    written, so a non-scalar entry is refused by the caller rather than stringified into
+    an id that names no document. Text that only looks like a list, such as an id pair of
+    the form ``"[a],[b]"``, does not decode and is split on its commas as before.
     """
     stripped = text.strip()
     if stripped.startswith("[") and stripped.endswith("]"):
@@ -436,7 +438,7 @@ def _split_cell(text: str) -> List[str]:
             pass
         else:
             if isinstance(decoded, list):
-                return [str(item) for item in decoded]
+                return decoded
     return text.split(",")
 
 
@@ -446,7 +448,9 @@ def parse_document_ids(value: Any) -> List[str]:
     A JSON record carries a list, a CSV column carries a comma-separated string or the
     JSON text of a list, and a missing cell carries null or NaN. Blank entries are
     dropped. An id containing a comma is refused instead of being split into two ids that
-    name no document.
+    name no document, and so is an entry that is not a text or numeric identifier: a
+    nested object or list names no document either, and stringifying it would invent an id
+    that silently matches nothing and lowers every metric.
     """
     if value is None:
         return []
@@ -455,6 +459,13 @@ def parse_document_ids(value: Any) -> List[str]:
     items = value if isinstance(value, (list, tuple)) else _split_cell(str(value))
     ids = []
     for item in items:
+        if not isinstance(item, (str, int, float)) or (
+            isinstance(item, float) and item != item  # a missing entry arrives as NaN
+        ):
+            raise ValueError(
+                f"Document id {item!r} is not a text or numeric identifier, so it names "
+                "no document"
+            )
         identifier = str(item).strip()
         if not identifier:
             continue
@@ -480,6 +491,10 @@ def parse_relevance(value: Any) -> Dict[str, float]:
     Nothing here looks at what the retriever returned: the ground truth has to mean the
     same thing whatever the system under evaluation did, or two runs over one dataset
     would not be comparable.
+
+    A document labelled more than once keeps its highest positive grade, so a label list
+    and the same labels in another order grade the dataset identically instead of letting
+    whichever duplicate was written last decide NDCG.
     """
     grades: Dict[str, float] = {}
     for identifier in parse_document_ids(value):
@@ -498,7 +513,7 @@ def parse_relevance(value: Any) -> Dict[str, float]:
                         f"Relevance grade in {identifier!r} must be a finite number"
                     )
         if relevance > 0:
-            grades[document] = relevance
+            grades[document] = max(grades.get(document, relevance), relevance)
     return grades
 
 

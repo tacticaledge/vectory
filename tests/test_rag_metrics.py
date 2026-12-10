@@ -62,6 +62,20 @@ class TestParseDocumentIds:
         assert parse_document_ids("[a],[b]") == ["[a]", "[b]"]
         assert parse_document_ids("[d1]") == ["[d1]"]
 
+    def test_non_scalar_entry_is_refused_rather_than_stringified(self):
+        # A nested object or list names no document, and stringifying it would invent an
+        # id that matches nothing and silently lowers every metric.
+        with pytest.raises(ValueError, match="names no document"):
+            parse_document_ids([{"id": "d1"}])
+        with pytest.raises(ValueError, match="names no document"):
+            parse_document_ids([["d1"]])
+        with pytest.raises(ValueError, match="names no document"):
+            parse_document_ids('[{"id": "d1"}, "d2"]')
+        with pytest.raises(ValueError, match="names no document"):
+            parse_document_ids(["d1", None])
+        with pytest.raises(ValueError, match="names no document"):
+            parse_document_ids(["d1", float("nan")])
+
 
 class TestParseRelevance:
     """Tests for reading graded relevance labels."""
@@ -87,6 +101,25 @@ class TestParseRelevance:
 
     def test_non_positive_grades_are_not_relevant(self):
         assert parse_relevance("d1:0, d2:-1, d3:2") == {"d3": 2.0}
+
+    def test_duplicate_labels_keep_the_highest_grade_whatever_their_order(self):
+        # Whichever duplicate is written last must not decide the grade, or the same
+        # labels in another order would score the same query differently.
+        assert parse_relevance("d1:3, d1:1") == {"d1": 3.0}
+        assert parse_relevance("d1:1, d1:3") == {"d1": 3.0}
+        assert parse_relevance("d1:2, d1") == parse_relevance("d1, d1:2") == {"d1": 2.0}
+        # A non-positive duplicate marks no relevance and cannot erase a positive grade.
+        assert parse_relevance("d1:3, d1:0") == parse_relevance("d1:0, d1:3") == {"d1": 3.0}
+
+    def test_duplicate_labels_grade_ndcg_the_same_in_either_order(self):
+        first = score_retrieval_query(["d2", "d1"], ["d1:3", "d2:1", "d1:1"], k=2)
+        second = score_retrieval_query(["d2", "d1"], ["d1:1", "d2:1", "d1:3"], k=2)
+
+        # One document graded 3 and one graded 1, so gains [1, 3] against ideal [3, 1].
+        assert first["relevant"] == second["relevant"] == 2
+        assert first["ndcg_at_k"] == second["ndcg_at_k"] == pytest.approx(
+            (1 + 3 * DISCOUNT_2) / (3 + DISCOUNT_2)
+        )
 
     def test_non_finite_grade_is_refused(self):
         with pytest.raises(ValueError, match="must be a finite number"):
@@ -381,6 +414,19 @@ class TestRagCommand:
             main(["rag", str(dataset)])
 
         assert error.value.code == 2
+
+    def test_non_scalar_id_fails_with_a_usage_error(self, tmp_path, capsys):
+        # A nested entry would otherwise be scored as an id nothing can match.
+        dataset = tmp_path / "queries.jsonl"
+        dataset.write_text(
+            '{"retrieved_ids": [{"id": "d1"}], "relevant_ids": ["d1"]}\n', encoding="utf-8"
+        )
+
+        with pytest.raises(SystemExit) as error:
+            main(["rag", str(dataset)])
+
+        assert error.value.code == 2
+        assert "names no document" in capsys.readouterr().err
 
 
 class TestMetricsPageSection:
