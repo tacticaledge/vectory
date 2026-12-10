@@ -419,18 +419,40 @@ DEFAULT_RETRIEVED_FIELD = "retrieved_ids"
 DEFAULT_RELEVANT_FIELD = "relevant_ids"
 
 
+def _split_cell(text: str) -> List[str]:
+    """Split one text cell into its document ids.
+
+    A CSV column holds either a comma-separated string or the JSON text of a list, which
+    is what a CSV export of a JSON dataset writes. Bracketed text is therefore decoded as
+    JSON first, so its ids arrive whole instead of carrying the brackets and quotes that
+    comma splitting would leave on them. Text that only looks like a list, such as an id
+    pair of the form ``"[a],[b]"``, does not decode and is split on its commas as before.
+    """
+    stripped = text.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        try:
+            decoded = json.loads(stripped)
+        except ValueError:
+            pass
+        else:
+            if isinstance(decoded, list):
+                return [str(item) for item in decoded]
+    return text.split(",")
+
+
 def parse_document_ids(value: Any) -> List[str]:
     """Normalize one retrieved or relevant cell into an ordered list of document ids.
 
-    A JSON record carries a list, a CSV column carries a comma-separated string, and a
-    missing cell carries null or NaN. Blank entries are dropped. An id containing a
-    comma is refused instead of being split into two ids that name no document.
+    A JSON record carries a list, a CSV column carries a comma-separated string or the
+    JSON text of a list, and a missing cell carries null or NaN. Blank entries are
+    dropped. An id containing a comma is refused instead of being split into two ids that
+    name no document.
     """
     if value is None:
         return []
     if isinstance(value, float) and value != value:  # a missing cell arrives as NaN
         return []
-    items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    items = value if isinstance(value, (list, tuple)) else _split_cell(str(value))
     ids = []
     for item in items:
         identifier = str(item).strip()

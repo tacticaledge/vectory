@@ -233,7 +233,7 @@ Rubric scores are diagnostics, not release gates: they are weighted judge opinio
 
 When a RAG answer is wrong, the ranking is often the cause: the supporting document was never retrieved, or it sat below the documents the model actually read. That is a question about ids and positions, not about text, so Vectory scores it separately from any judge.
 
-Each row is one query with the ids the retriever returned, best first, and the ids a human marked relevant. Both columns accept a JSON list or a comma-separated string, so a JSONL export and a CSV export work unchanged:
+Each row is one query with the ids the retriever returned, best first, and the ids a human marked relevant. Both columns accept a JSON list or a comma-separated string, so a JSONL export and a CSV export work unchanged; a CSV cell holding the JSON text of a list is decoded as that list rather than split on its commas:
 
 ```json
 {"query_id": "q1", "retrieved_ids": ["policy-refunds", "policy-shipping", "faq-returns"], "relevant_ids": ["policy-refunds", "faq-returns"]}

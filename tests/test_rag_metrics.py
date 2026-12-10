@@ -52,12 +52,25 @@ class TestParseDocumentIds:
         with pytest.raises(ValueError, match="contains a comma"):
             parse_document_ids(["d1,d2"])
 
+    def test_json_list_text_is_decoded_rather_than_split(self):
+        # A CSV export of a JSON dataset holds the list as its JSON text.
+        assert parse_document_ids('["d1", "d2", "d3"]') == ["d1", "d2", "d3"]
+        assert parse_document_ids('[ "policy-refunds" ]') == ["policy-refunds"]
+        assert parse_document_ids("[]") == []
+
+    def test_bracketed_text_that_is_not_a_json_list_is_still_split(self):
+        assert parse_document_ids("[a],[b]") == ["[a]", "[b]"]
+        assert parse_document_ids("[d1]") == ["[d1]"]
+
 
 class TestParseRelevance:
     """Tests for reading graded relevance labels."""
 
     def test_grades_default_to_binary_relevance(self):
         assert parse_relevance("d1:3, d2") == {"d1": 3.0, "d2": 1.0}
+
+    def test_grades_survive_a_json_list_cell(self):
+        assert parse_relevance('["d1:3", "d2"]') == {"d1": 3.0, "d2": 1.0}
 
     def test_namespaced_id_is_not_mistaken_for_a_grade(self):
         assert parse_relevance("policy:refunds") == {"policy:refunds": 1.0}
@@ -323,6 +336,25 @@ class TestRagCommand:
 
         output = capsys.readouterr().out
         # q1: 1 hit in the top 2 at rank 2; q2: both hits. Precision (1/2 + 1) / 2 = 0.750.
+        assert "Precision@2: 0.750" in output
+        assert "MRR: 0.750" in output
+
+    def test_scores_json_list_csv_columns_like_the_jsonl_export(self, tmp_path, capsys):
+        # The same two queries as the comma-separated CSV above, exported as JSON lists.
+        dataset = tmp_path / "queries.csv"
+        dataset.write_text(
+            "query_id,retrieved_ids,relevant_ids\n"
+            'q1,"[""d1"", ""d2"", ""d3""]","[""d2""]"\n'
+            'q2,"[""d4"", ""d5""]","[""d4"", ""d5""]"\n',
+            encoding="utf-8",
+        )
+        scores_path = tmp_path / "scores.jsonl"
+
+        assert main(["rag", str(dataset), "-k", "2", "--scores-out", str(scores_path)]) == 0
+
+        rows = [json.loads(line) for line in scores_path.read_text(encoding="utf-8").splitlines()]
+        assert [row["first_relevant_rank"] for row in rows] == [2, 1]
+        output = capsys.readouterr().out
         assert "Precision@2: 0.750" in output
         assert "MRR: 0.750" in output
 
