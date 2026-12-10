@@ -17,7 +17,7 @@
 - **🤖 LLM-as-Judge** - Run critique-first binary judges by default, score weighted checklist rubrics per criterion, import promoted failure-mode evaluators, and retain exploratory 1–5 scoring for compatibility. Each run records per-row token usage and list-price cost, including cache reads and reasoning tokens.
 - **📏 Rule-Based Metrics** - Calculate BLEU, ROUGE, exact match, Levenshtein similarity, and regex patterns.
 - **🔍 Error Analysis** - Review diverse trace samples, capture expert Pass/Fail critiques, discover failure modes, find related examples, and promote focused evaluators.
-- **🔎 RAG Metrics** - Evaluate retrieval precision, recall, MRR, NDCG, context relevance, faithfulness, and answer completeness.
+- **🔎 RAG Metrics** - Score retrieval rankings with precision@k, recall@k, MRR, and NDCG@k from the app or `vectory rag`, plus context relevance, faithfulness, and answer completeness.
 - **👤 Human Evaluation** - Rate outputs manually with customizable scales and criteria.
 - **🏆 MTEB Leaderboard** - View embedding model benchmarks from the Massive Text Embedding Benchmark.
 - **🧪 Custom Benchmarks** - Prepare organization datasets and run optional local embedding model comparisons.
@@ -109,6 +109,17 @@ vectory score-rubric data/rubric/example_judge_responses.jsonl \
 ```
 
 Each criterion is one atomic yes/no item with a weight, and the score is the clipped weighted fraction of the criteria the judge resolved. Items the judge skipped or garbled are reported as `unknown` and stay out of the denominator instead of counting as met.
+
+When the question is whether retrieval put the right documents in front of the model, score the ranking itself:
+
+```bash
+vectory rag data/rag/example_queries.jsonl \
+  -k 3 \
+  --out rag-report.json \
+  --scores-out rag-scores.jsonl
+```
+
+Each row carries the ids your retriever returned, best first, and the ids a human marked relevant, as a JSON list or a comma-separated string. The report gives precision@k, recall@k, MRR, and NDCG@k over the dataset, and `--scores-out` writes the same metrics per query with the rank of the first relevant hit. Grade a relevant id as `doc:3` to weight it above a `doc:1` in NDCG. The Metrics page scores the same columns of an uploaded dataset and shows both views.
 
 See the [human-grounded evaluation workflow](docs/evaluation_workflow.md) for the app flow, artifact schema, validation metrics, and CI behavior.
 
@@ -281,6 +292,7 @@ Choose your evaluation method:
 - Select metrics (BLEU, ROUGE, exact match, etc.)
 - Run evaluation
 - View per-sample and aggregate results
+- Score retrieval rankings in the RAG Retrieval Metrics section: pick the retrieved and relevant id columns and a rank cutoff `k` to get precision@k, recall@k, MRR, and NDCG@k per query and in aggregate
 
 #### Error Analysis (🔍)
 - Review a coverage-oriented sample of complete traces on one screen
@@ -510,7 +522,7 @@ vectory/
 │   └── evaluators/          # Evaluation implementations
 │       ├── llm_judge.py
 │       ├── rubric.py        # Checklist rubric scoring
-│       ├── rag_metrics.py
+│       ├── rag_metrics.py   # Retrieval ranking and RAG metrics
 │       └── metrics.py
 ├── tests/                    # Test suite
 └── data/                     # Sample datasets

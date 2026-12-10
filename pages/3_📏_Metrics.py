@@ -10,7 +10,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from components.branding import brand_icon
+from components.eval_workflow import dataframe_to_records
 from components.models import init_session_state, ColumnMapping, DataSourceType
+from components.evaluators.rag_metrics import (
+    aggregate_retrieval_scores,
+    score_retrieval_records,
+)
 from components.evaluators.metrics import (
     ExactMatchEvaluator,
     ContainsEvaluator,
@@ -72,6 +77,89 @@ if st.session_state.dataset is None:
 # Get data source type
 data_source_type = st.session_state.get("data_source_type", DataSourceType.TABULAR)
 df = st.session_state.dataset
+
+# Retrieval metrics score ranked document ids, so they only need the two id columns and
+# are offered before the output/reference mapping the rule-based metrics below require.
+with st.expander("🔎 RAG Retrieval Metrics — precision@k, recall@k, MRR, NDCG@k"):
+    st.caption(
+        "Score a dataset of queries with the ids your retriever returned, best first, "
+        "against the ids a human marked relevant. Grade a relevant id as `doc:3` to "
+        "weight it above a `doc:1` in NDCG."
+    )
+    columns = list(df.columns)
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        retrieved_col = st.selectbox(
+            "Retrieved ids (ranked)",
+            columns,
+            index=next((i for i, c in enumerate(columns) if "retrieved" in str(c).casefold()), 0),
+            key="rag_retrieved_col",
+        )
+    with col2:
+        relevant_col = st.selectbox(
+            "Relevant ids",
+            columns,
+            index=next((i for i, c in enumerate(columns) if "relevant" in str(c).casefold()), 0),
+            key="rag_relevant_col",
+        )
+    with col3:
+        rag_k = st.number_input("k (rank cutoff)", min_value=1, max_value=1000, value=5, step=1, key="rag_k")
+
+    query_id_col = st.selectbox("Query id column (optional)", ["(row number)"] + columns, key="rag_id_col")
+
+    if st.button("🔎 Score Retrieval", key="rag_run", width="stretch"):
+        try:
+            query_scores = score_retrieval_records(
+                dataframe_to_records(df),
+                retrieved_field=retrieved_col,
+                relevant_field=relevant_col,
+                k=int(rag_k),
+                id_field=None if query_id_col == "(row number)" else query_id_col,
+            )
+        except ValueError as error:
+            st.error(f"Could not score retrieval: {error}")
+        else:
+            rag_report = aggregate_retrieval_scores(query_scores)
+            rag_scores_df = pd.DataFrame(query_scores)
+            st.session_state.evaluation_results["rag_retrieval"] = rag_scores_df
+
+            cutoff = rag_report["k"] or int(rag_k)
+            aggregate_cards = [
+                (f"Precision@{cutoff}", rag_report["mean_precision_at_k"]),
+                (f"Recall@{cutoff}", rag_report["mean_recall_at_k"]),
+                ("MRR", rag_report["mrr"]),
+                (f"NDCG@{cutoff}", rag_report["mean_ndcg_at_k"]),
+            ]
+            cards = st.columns(len(aggregate_cards))
+            for i, (label, value) in enumerate(aggregate_cards):
+                with cards[i]:
+                    animated_metric(label, f"{value:.3f}" if value is not None else "n/a", "🔎", delay=i + 1)
+
+            st.markdown(
+                f"**{rag_report['scored_queries']}** of **{rag_report['queries']}** queries carried "
+                f"relevant ids and were scored. "
+                f"**{rag_report['queries_without_relevant_in_top_k']}** retrieved no relevant "
+                f"document in the top {cutoff}."
+            )
+            if rag_report["unscored_queries"]:
+                st.info(
+                    f"{rag_report['unscored_queries']} query(s) have no relevant ids and stay out "
+                    "of the averages: with an empty ground truth there is nothing to score."
+                )
+
+            st.dataframe(rag_scores_df, width="stretch")
+            st.download_button(
+                "📄 Download Per-Query Retrieval Scores (CSV)",
+                rag_scores_df.to_csv(index=False),
+                "retrieval_metrics.csv",
+                "text/csv",
+                width="stretch",
+            )
+            st.caption(
+                "All four metrics are measured over the same top-k window, so a relevant "
+                "document ranked below k scores zero. They score the ranking only, not the "
+                "generated answer."
+            )
 
 # Rule-based metrics work best with tabular data that has output/expected columns
 if data_source_type != DataSourceType.TABULAR:

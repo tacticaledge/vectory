@@ -229,6 +229,42 @@ In the library, `components.evaluators.rubric` exposes the spec validator, the p
 
 Rubric scores are diagnostics, not release gates: they are weighted judge opinions, not human-validated decisions. Keep gating on a binary judge whose true-pass and true-fail rates were measured on held-out human labels, and use the criterion ranking to decide which requirement to fix or which failure mode to promote next.
 
+## Score retrieval quality
+
+When a RAG answer is wrong, the ranking is often the cause: the supporting document was never retrieved, or it sat below the documents the model actually read. That is a question about ids and positions, not about text, so Vectory scores it separately from any judge.
+
+Each row is one query with the ids the retriever returned, best first, and the ids a human marked relevant. Both columns accept a JSON list or a comma-separated string, so a JSONL export and a CSV export work unchanged:
+
+```json
+{"query_id": "q1", "retrieved_ids": ["policy-refunds", "policy-shipping", "faq-returns"], "relevant_ids": ["policy-refunds", "faq-returns"]}
+```
+
+Score the dataset from the CLI:
+
+```bash
+vectory rag data/rag/example_queries.jsonl \
+  -k 3 \
+  --retrieved-column retrieved_ids \
+  --relevant-column relevant_ids \
+  --out rag-report.json \
+  --scores-out rag-scores.jsonl
+```
+
+Four metrics are reported at the cutoff `k`:
+
+- **Precision@k** - the share of the returned documents that are relevant. The denominator is the number of documents actually returned, so a ranking shorter than `k` is not penalized for the slots it left empty.
+- **Recall@k** - the share of all known relevant documents that reached the top `k`. A relevant document the retriever never returned lowers recall but not precision.
+- **MRR** - the mean of the per-query reciprocal ranks, `1/rank` of the first relevant document, as defined for [mean reciprocal rank](https://en.wikipedia.org/wiki/Mean_reciprocal_rank). It answers how far down the list a reader has to go before finding anything useful.
+- **NDCG@k** - the position-discounted gain of the ranking divided by the gain of the best possible ranking of the same labels, following [discounted cumulative gain](https://en.wikipedia.org/wiki/Discounted_cumulative_gain). Grade a relevant id as `doc:3` to weight it above a `doc:1`; an ungraded id counts as relevance 1, and a grade of zero or less marks a judged but non-relevant document.
+
+All four are measured over the same top-`k` window. A query whose first relevant document ranks below `k` therefore scores zero on every one of them, including the reciprocal rank, instead of being credited for a hit nobody saw; the report counts those queries separately so a low mean can be traced to them. A query with no relevant ids at all is left unscored with null metrics and stays out of the means, because an empty ground truth gives nothing to be precise about and scoring it zero or one would move the dataset average. A document returned twice is counted once, at its best position, with the collapsed repeats reported as `duplicate_retrieved`, so a retriever that repeats an id cannot earn precision for it twice. An id that contains a comma is refused rather than split into two ids that name no document.
+
+`--out` writes the aggregate report and `--scores-out` writes one row per query with its metrics, its `relevant_in_top_k` count, and the rank of its first relevant hit, which is null when the window held none. Both are derived only from the supplied dataset and carry no timestamps, so re-running over the same export produces byte-identical JSON and a reviewable diff.
+
+The Metrics page scores the same two columns of an uploaded dataset in its RAG Retrieval Metrics section: choose the retrieved and relevant id columns and the cutoff `k`, and it shows the aggregate metrics, the per-query table, and a CSV export. In the library, `components.evaluators.rag_metrics` exposes `score_retrieval_query`, `score_retrieval_records`, and `aggregate_retrieval_scores` over the same evaluator classes, so the CLI, the app, and library callers compute one implementation of the ranking math.
+
+These are retrieval diagnostics. They say whether the right documents were available and well ordered, not whether the generated answer used them; keep gating answer quality on a binary judge validated against held-out human labels.
+
 ## Use with Vectory Benchmark
 
 The human-grounded workflow captures product-specific expectations. Vectory Benchmark supplies complementary deterministic and proof-grounded agent checks:
