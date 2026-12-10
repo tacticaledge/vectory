@@ -1308,7 +1308,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--relevant-column",
         default="relevant_ids",
         help=(
-            "Column holding the relevant ids, optionally graded as 'doc:3'. "
+            "Column holding the relevant ids, optionally graded as 'doc:3'; an id ending "
+            "in a number needs its grade spelled out, as 'policy:2024:1'. "
             "Default: relevant_ids."
         ),
     )

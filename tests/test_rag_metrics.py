@@ -13,6 +13,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import pandas as pd
 import pytest
 
 from components.evaluators.rag_metrics import (
@@ -25,6 +26,7 @@ from components.evaluators.rag_metrics import (
 from vectory_cli.cli import main
 
 EXAMPLE_QUERIES = Path(__file__).resolve().parents[1] / "data" / "rag" / "example_queries.jsonl"
+METRICS_PAGE = Path(__file__).resolve().parents[1] / "pages" / "3_📏_Metrics.py"
 
 # Discount of the second and third rank positions: 1/log2(1+i) for i = 2, 3.
 DISCOUNT_2 = 1 / math.log2(3)
@@ -59,13 +61,15 @@ class TestParseRelevance:
     def test_namespaced_id_is_not_mistaken_for_a_grade(self):
         assert parse_relevance("policy:refunds") == {"policy:refunds": 1.0}
 
-    def test_numeric_namespaced_id_is_kept_whole_when_it_was_retrieved(self):
-        assert parse_relevance("policy:2024", retrieved_ids=["policy:2024"]) == {
-            "policy:2024": 1.0
-        }
+    def test_numeric_namespaced_id_is_kept_whole_by_spelling_out_its_grade(self):
+        assert parse_relevance("policy:2024:1") == {"policy:2024": 1.0}
+        assert parse_relevance("policy:2024:3") == {"policy:2024": 3.0}
 
-    def test_grade_is_still_read_when_the_graded_id_was_retrieved(self):
-        assert parse_relevance("policy:3", retrieved_ids=["policy"]) == {"policy": 3.0}
+    def test_label_is_read_the_same_way_whatever_was_retrieved(self):
+        # A label means one thing on its own: nothing about the ranking being scored can
+        # reach the parser, so the same ground truth cannot score two different ways.
+        assert parse_relevance("policy:3") == {"policy": 3.0}
+        assert parse_relevance("policy:refunds") == {"policy:refunds": 1.0}
 
     def test_non_positive_grades_are_not_relevant(self):
         assert parse_relevance("d1:0, d2:-1, d3:2") == {"d3": 2.0}
@@ -121,9 +125,9 @@ class TestScoreRetrievalQuery:
         assert row["precision_at_k"] == 1.0
         assert row["recall_at_k"] == 1.0
 
-    def test_numeric_namespaced_id_is_a_hit_not_a_grade(self):
-        # "policy:2024" is one document id in both columns, not "policy" graded at 2024.
-        row = score_retrieval_query(["policy:2024", "faq:hours"], ["policy:2024"], k=2)
+    def test_numeric_namespaced_id_with_a_spelled_out_grade_is_a_hit(self):
+        # "policy:2024" is one document id; "policy:2024:1" labels it relevant at grade 1.
+        row = score_retrieval_query(["policy:2024", "faq:hours"], ["policy:2024:1"], k=2)
 
         assert row["relevant"] == 1
         assert row["relevant_in_top_k"] == 1
@@ -133,6 +137,18 @@ class TestScoreRetrievalQuery:
         assert row["first_relevant_rank"] == 1
         # Gains [1, 0] against the ideal [1], so the ranking is already ideal.
         assert row["ndcg_at_k"] == pytest.approx(1.0)
+
+    def test_the_same_label_scores_the_same_whatever_was_retrieved(self):
+        # Ground truth cannot depend on the system being measured, so an ambiguous
+        # "policy:2024" is read as document "policy" graded 2024 either way instead of
+        # changing meaning when the retriever happens to return it verbatim.
+        returned = score_retrieval_query(["policy:2024"], ["policy:2024"], k=1)
+        not_returned = score_retrieval_query(["other-doc"], ["policy:2024"], k=1)
+
+        assert returned["relevant"] == not_returned["relevant"] == 1
+        assert returned["relevant_in_top_k"] == not_returned["relevant_in_top_k"] == 0
+        assert returned["recall_at_k"] == not_returned["recall_at_k"] == 0.0
+        assert returned["ndcg_at_k"] == not_returned["ndcg_at_k"] == 0.0
 
     def test_recall_counts_relevant_documents_ranked_below_k(self):
         row = score_retrieval_query(["d1", "d2", "d3", "d4"], ["d1", "d4"], k=3)
@@ -338,12 +354,39 @@ class TestMetricsPageSection:
     """Tests for the retrieval section on the Metrics page."""
 
     def test_page_parses_and_scores_through_the_shared_helpers(self):
-        page = Path(__file__).resolve().parents[1] / "pages" / "3_📏_Metrics.py"
-        source = page.read_text(encoding="utf-8")
+        source = METRICS_PAGE.read_text(encoding="utf-8")
 
-        compile(source, str(page), "exec")
+        compile(source, str(METRICS_PAGE), "exec")
         assert "score_retrieval_records(" in source
         assert "aggregate_retrieval_scores(" in source
+
+    def test_scores_survive_the_next_rerun(self):
+        # Streamlit reruns the whole script on every interaction, so results rendered
+        # inside the button branch vanish on the next click. Score once, then interact
+        # again and require the table and its download button to still be there.
+        app_test = pytest.importorskip("streamlit.testing.v1").AppTest
+        app = app_test.from_file(str(METRICS_PAGE), default_timeout=60)
+        app.session_state["dataset"] = pd.DataFrame(
+            {
+                "retrieved_ids": ["d1,d2", "d3,d1"],
+                "relevant_ids": ["d1", "d9"],
+            }
+        )
+        app.run()
+        app.button(key="rag_run").click().run()
+
+        assert not app.exception
+        assert app.dataframe
+        assert any("Retrieval Scores" in button.label for button in app.download_button)
+        saved = app.session_state["evaluation_results"]["rag_retrieval"]
+        assert saved["report"]["scored_queries"] == 2
+
+        app.number_input(key="rag_k").set_value(2).run()
+
+        assert not app.exception
+        assert app.button(key="rag_run").value is False  # this rerun was not a rescore
+        assert app.dataframe
+        assert any("Retrieval Scores" in button.label for button in app.download_button)
 
 
 if __name__ == "__main__":
