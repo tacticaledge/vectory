@@ -59,6 +59,14 @@ class TestParseRelevance:
     def test_namespaced_id_is_not_mistaken_for_a_grade(self):
         assert parse_relevance("policy:refunds") == {"policy:refunds": 1.0}
 
+    def test_numeric_namespaced_id_is_kept_whole_when_it_was_retrieved(self):
+        assert parse_relevance("policy:2024", retrieved_ids=["policy:2024"]) == {
+            "policy:2024": 1.0
+        }
+
+    def test_grade_is_still_read_when_the_graded_id_was_retrieved(self):
+        assert parse_relevance("policy:3", retrieved_ids=["policy"]) == {"policy": 3.0}
+
     def test_non_positive_grades_are_not_relevant(self):
         assert parse_relevance("d1:0, d2:-1, d3:2") == {"d3": 2.0}
 
@@ -112,6 +120,19 @@ class TestScoreRetrievalQuery:
         )
         assert row["precision_at_k"] == 1.0
         assert row["recall_at_k"] == 1.0
+
+    def test_numeric_namespaced_id_is_a_hit_not_a_grade(self):
+        # "policy:2024" is one document id in both columns, not "policy" graded at 2024.
+        row = score_retrieval_query(["policy:2024", "faq:hours"], ["policy:2024"], k=2)
+
+        assert row["relevant"] == 1
+        assert row["relevant_in_top_k"] == 1
+        assert row["precision_at_k"] == pytest.approx(1 / 2)
+        assert row["recall_at_k"] == 1.0
+        assert row["reciprocal_rank"] == 1.0
+        assert row["first_relevant_rank"] == 1
+        # Gains [1, 0] against the ideal [1], so the ranking is already ideal.
+        assert row["ndcg_at_k"] == pytest.approx(1.0)
 
     def test_recall_counts_relevant_documents_ranked_below_k(self):
         row = score_retrieval_query(["d1", "d2", "d3", "d4"], ["d1", "d4"], k=3)

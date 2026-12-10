@@ -442,20 +442,26 @@ def parse_document_ids(value: Any) -> List[str]:
     return ids
 
 
-def parse_relevance(value: Any) -> Dict[str, float]:
+def parse_relevance(value: Any, retrieved_ids: Optional[List[str]] = None) -> Dict[str, float]:
     """Return the graded relevance of each relevant document id.
 
     ``"doc1:3,doc2"`` grades doc1 at 3 and falls back to binary relevance for doc2. A
     trailing segment that is not a number stays part of the id, so a namespaced id such
-    as ``"policy:refunds"`` is not mistaken for a grade. Grades of zero or less mark a
-    judged but non-relevant document and are dropped, because none of these metrics
-    rewards retrieving one.
+    as ``"policy:refunds"`` is not mistaken for a grade. A numeric last segment is
+    ambiguous, so an identifier the retriever returned verbatim, as listed in
+    ``retrieved_ids``, is kept whole: a relevant id such as ``"policy:2024"`` then stays
+    the id it names instead of grading ``"policy"`` at 2024 and missing the hit. Grades
+    of zero or less mark a judged but non-relevant document and are dropped, because
+    none of these metrics rewards retrieving one.
     """
+    returned = set(retrieved_ids or ())
     grades: Dict[str, float] = {}
     for identifier in parse_document_ids(value):
         document, separator, grade = identifier.rpartition(":")
         document = document.strip()
-        if separator and document:
+        if identifier in returned or not separator or not document:
+            document, relevance = identifier, 1.0
+        else:
             try:
                 relevance = float(grade)
             except ValueError:
@@ -465,8 +471,6 @@ def parse_relevance(value: Any) -> Dict[str, float]:
                     raise ValueError(
                         f"Relevance grade in {identifier!r} must be a finite number"
                     )
-        else:
-            document, relevance = identifier, 1.0
         if relevance > 0:
             grades[document] = relevance
     return grades
@@ -491,7 +495,9 @@ def score_retrieval_query(output: Any, reference: Any, k: int = 5) -> dict:
     # A document returned twice is one document: keep its best position so a repeated id
     # cannot earn precision or gain twice, and report how many repeats were collapsed.
     ranking = list(dict.fromkeys(returned))
-    grades = parse_relevance(reference)
+    # The ranking decides whether an ambiguous trailing ":<number>" is a grade or part of
+    # a namespaced id, so both columns normalize an id the retriever returned the same way.
+    grades = parse_relevance(reference, retrieved_ids=ranking)
     top_k = ranking[:k]
     row = {
         "k": k,
