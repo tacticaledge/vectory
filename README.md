@@ -25,6 +25,10 @@
 - **🛡️ Security Regression Checks** - Check recorded responses and tool calls against exact synthetic canaries and tool allowlists, with evidence locations and a CI exit status. Missing evidence blocks the gate.
 - **⚙️ Configurable Themes** - Switch between Dark, Light, and Colorblind-safe themes for accessibility.
 
+## Trace analytics
+
+[Compare two refund traces](docs/trace_analytics.md), inspect approvals at dispatch time and save regression cases. Run `vectory trace-check traces.jsonl --out report.json` to check a trusted event export locally.
+
 ## Quick Start
 
 ```bash

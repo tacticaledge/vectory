@@ -17,6 +17,7 @@ from collections import Counter
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from components.branding import brand_icon
+from components.trace_explorer import render_trace_explorer
 from components.models import init_session_state, ColumnMapping, DataSourceType
 from components.model_catalog import DEFAULT_MODEL_BY_PROVIDER, get_model_ids, get_model_label
 from components.error_discovery import generate_taxonomy_suggestions
@@ -172,7 +173,8 @@ with st.sidebar:
 
     phase = st.radio(
         "Select Phase",
-        ["📖 Open Coding", "🔗 Axial Coding", "📊 Taxonomy Dashboard"],
+        ["📖 Open Coding", "🔗 Axial Coding", "📊 Taxonomy Dashboard"]
+        + (["Trace Analysis"] if {"trace_id", "events"}.issubset(df.columns) else []),
         label_visibility="collapsed"
     )
 
@@ -270,7 +272,9 @@ with st.sidebar:
 # =============================================================================
 # PHASE 1: Open Coding - Read and label traces
 # =============================================================================
-if phase == "📖 Open Coding":
+if phase == "Trace Analysis":
+    render_trace_explorer(records)
+elif phase == "📖 Open Coding":
     section_header("📖 Open Coding", style="primary")
 
     st.markdown(f"""
