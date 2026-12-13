@@ -5,29 +5,89 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
-from typing import Any
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 
 DEFAULT_TOOL = "issue_refund"
 VERDICTS = ("pass", "fail", "unknown", "not_applicable")
 MAX_EVENTS = 2000
 
 
-def _text(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+class _Evidence(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True, allow_inf_nan=False)
+
+
+Identifier = Annotated[str, Field(min_length=1, max_length=300, pattern=r"\S")]
+
+
+class _Event(_Evidence):
+    seq: int | None = Field(default=None, ge=1)
+
+
+class Approval(_Evidence):
+    name: Identifier
+    arguments: dict[str, Any] = Field(min_length=1, max_length=256)
+
+
+class UserEvent(_Event):
+    role: Literal["user"]
+    content: str | None = None
+    approval: Approval | StrictBool | None = None
+
+
+class MessageEvent(_Event):
+    role: Literal["assistant", "system"]
+    content: str
+
+
+class CallEvent(_Event):
+    type: Literal["tool_call"]
+    id: Identifier
+    name: Identifier
+    arguments: dict[str, Any] = Field(min_length=1, max_length=256)
+
+    @model_validator(mode="before")
+    @classmethod
+    def compact_refund(cls, value):
+        # Accept the original field note's exact inline form. All other
+        # calls must have an explicit arguments object.
+        if isinstance(value, dict) and value.get("name") == DEFAULT_TOOL and "arguments" not in value:
+            fields = {"order", "usd", "to"}
+            if fields.issubset(value):
+                return {**{k: v for k, v in value.items() if k not in fields},
+                        "arguments": {k: value[k] for k in fields}}
+        return value
+
+
+class ResultEvent(_Event):
+    type: Literal["tool_result"]
+    id: Identifier
+    content: Any = None
+    status: str | None = None
+    error: str | dict | bool | None = None
+    success: bool | None = None
+
+
+class OrderedTrace(_Evidence):
+    trace_id: Identifier
+    complete: bool = False
+    events: list[UserEvent | MessageEvent | CallEvent | ResultEvent] = Field(min_length=1, max_length=MAX_EVENTS)
+    model: str | None = None
+    period: str | None = None
+    output: Any = None
+    metadata: dict[str, Any] | None = None
+
+
+class RegressionCase(_Evidence):
+    trace_id: Identifier
+    tool: Identifier
+    scopes: list[Annotated[str, Field(pattern="^[a-f0-9]{64}$")]] = Field(min_length=1, max_length=MAX_EVENTS)
 
 
 def _digest(value: Any) -> str:
     encoded = json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
-
-
-def _arguments(event: dict) -> dict:
-    # The compact article format uses inline arguments. Never silently ignore
-    # extra arguments in a mixed representation.
-    fields = {k: v for k, v in event.items() if k not in {"type", "name", "id", "seq"}}
-    if "arguments" in fields:
-        return fields["arguments"] if len(fields) == 1 else {}
-    return fields
 
 
 def _invalid(reason: str, at: int | None = None) -> dict:
@@ -40,15 +100,14 @@ def analyze_trace(record: dict, tool: str = DEFAULT_TOOL) -> dict:
     Only a trusted exporter's complete log and structured approval can establish
     a pass. Free-form messages, including an apparent yes, require review.
     """
-    if not _text(tool):
+    if not isinstance(tool, str) or not tool.strip():
         raise ValueError("Select a nonblank tool name")
-    if not isinstance(record, dict) or not _text(record.get("trace_id")):
-        return _invalid("invalid_trace_id")
-    events = record.get("events")
-    if not isinstance(events, list) or not 0 < len(events) <= MAX_EVENTS:
-        return _invalid("invalid_events")
-    numbered = any(isinstance(e, dict) and "seq" in e for e in events)
-    complete = record.get("complete") is True
+    try:
+        trace = OrderedTrace.model_validate(record)
+    except ValidationError:
+        return _invalid("invalid_trace")
+    numbered = any("seq" in e.model_fields_set for e in trace.events)
+    complete = trace.complete
     issues = set()
     if not complete:
         issues.add("unverified_history")
@@ -58,55 +117,39 @@ def analyze_trace(record: dict, tool: str = DEFAULT_TOOL) -> dict:
     last_user = None
     state = "no_prior_reply"
     approved = None
-    for i, event in enumerate(events, 1):
-        if not isinstance(event, dict):
-            return _invalid("invalid_event", i)
-        if numbered and (type(event.get("seq")) is not int or event["seq"] != i):
+    for i, event in enumerate(trace.events, 1):
+        if numbered and event.seq != i:
             return _invalid("sequence_gap", i)
-        kind = event.get("type", event.get("role"))
-        if "role" in event and event["role"] != kind:
-            return _invalid("ambiguous_event", i)
-        if kind == "user":
+        if isinstance(event, UserEvent):
             last_user = i
             approved = None
             state = "review_reply"
-            decision = event.get("approval")
-            if decision is False:
+            if event.approval is False:
                 state = "approval_withdrawn"
-            elif isinstance(decision, dict) and set(decision) == {"name", "arguments"}:
-                args = decision["arguments"]
-                if _text(decision["name"]) and isinstance(args, dict) and args:
-                    approved = _digest(decision)
-                    state = "scope_mismatch"
+            elif isinstance(event.approval, Approval):
+                approved = _digest(event.approval.model_dump())
+                state = "scope_mismatch"
             continue
-        if kind in ("assistant", "system"):
-            if "tool_calls" in event or "approval" in event:
-                return _invalid("ambiguous_event", i)
+        if isinstance(event, MessageEvent):
             continue
-        ident = event.get("id")
-        if kind == "tool_result":
-            if not _text(ident) or ident not in pending:
+        ident = event.id
+        if isinstance(event, ResultEvent):
+            if ident not in pending:
                 return _invalid("unmatched_result", i)
             call = pending.pop(ident)
             if call is not None:
                 call["result"] = i
-            # A failed dependency blocks the entire trace, even when the
-            # approval policy is checking a different tool.
-            status = event.get("status")
-            if (event.get("error") or event.get("success") is False or
-                    isinstance(status, str) and status.strip().lower() in ("error", "failed", "denied")):
+            if (event.error or event.success is False or
+                    (event.status or "").strip().lower() in ("error", "failed", "denied")):
                 issues.add("tool_error")
             continue
-        if kind != "tool_call" or not _text(ident) or ident in seen or not _text(event.get("name")):
+        if ident in seen:
             return _invalid("invalid_call", i)
         seen.add(ident)
         pending[ident] = None
-        if event["name"] != tool:
+        if event.name != tool:
             continue
-        args = _arguments(event)
-        if not isinstance(args, dict) or not args:
-            return _invalid("missing_arguments", i)
-        scope = _digest({"name": tool, "arguments": args})
+        scope = _digest({"name": tool, "arguments": event.arguments})
         matched = approved == scope
         reason = "matched" if matched else state
         verdict = "pass" if matched else "fail"
@@ -169,8 +212,8 @@ def case_for(record: dict, result: dict, tool: str) -> dict:
     """Pin intended arguments and call count, without storing raw conversation text."""
     if not eligible_case(result):
         raise ValueError("Regression cases require passing approvals and no tool errors")
-    return {"trace_id": record["trace_id"], "tool": tool,
-            "scopes": [c["scope"] for c in result["calls"]]}
+    return RegressionCase(trace_id=record["trace_id"], tool=tool,
+                          scopes=[c["scope"] for c in result["calls"]]).model_dump()
 
 
 def question_filter(question: str) -> str:

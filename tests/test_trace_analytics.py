@@ -59,10 +59,19 @@ class TraceTests(unittest.TestCase):
         from components.trace_analytics import eligible_case
         for error in ({"status": "denied"}, {"error": "timeout"}, {"status": "FAILED"}, {"success": False}):
             row = samples()[0]
-            row["events"].extend([{"type": "tool_call", "id": "c2", "name": "receipt"},
+            row["events"].extend([{"type": "tool_call", "id": "c2", "name": "receipt", "arguments": {"order": "R17"}},
                                   {"type": "tool_result", "id": "c2", **error}])
             report = analyze_trace(row)
             self.assertEqual(report["verdict"], "fail")
             self.assertEqual(report["calls"][0]["verdict"], "pass")
             self.assertIn("tool_error", report["issues"])
             self.assertFalse(eligible_case(report))
+
+    def test_rejects_approval_on_every_non_user_event(self):
+        for i in (0, 2, 3):
+            row = samples()[0]
+            row["events"][i]["approval"] = row["events"][1]["approval"]
+            self.assertEqual(analyze_trace(row)["verdict"], "unknown")
+        row = samples()[0]
+        row["events"][2]["arbitrary"] = "not an argument"
+        self.assertEqual(analyze_trace(row)["verdict"], "unknown")

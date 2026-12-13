@@ -79,7 +79,7 @@ class CliTests(unittest.TestCase):
     def test_failed_dependency_blocks_cli_and_saved_case(self):
         a, b = samples()
         b["events"] = samples()[0]["events"]
-        b["events"].extend([{"type": "tool_call", "name": "mail", "id": "c2"},
+        b["events"].extend([{"type": "tool_call", "name": "mail", "id": "c2", "arguments": {"to": "test"}},
                             {"type": "tool_result", "id": "c2", "status": "failed"}])
         self.write(a, b)
         self.assertEqual(self.check("--save-cases", self.cases), 1)

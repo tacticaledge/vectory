@@ -4,7 +4,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from components.trace_analytics import DEFAULT_TOOL, analyze_trace, case_for, eligible_case, matches, question_filter
+from components.trace_analytics import DEFAULT_TOOL, RegressionCase, analyze_trace, case_for, eligible_case, matches, question_filter
 
 
 def register(subparsers):
@@ -53,6 +53,7 @@ def run(args):
     expected = {}
     if args.require_cases:
         for case in _read(args.require_cases):
+            case = RegressionCase.model_validate(case).model_dump()
             if case["trace_id"] in expected or case.get("tool") != args.tool or not case.get("scopes"):
                 raise ValueError("Duplicate or invalid regression case")
             expected[case["trace_id"]] = case
