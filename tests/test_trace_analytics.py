@@ -54,3 +54,15 @@ class TraceTests(unittest.TestCase):
         self.assertEqual([c["result"] for c in report["calls"]], [6, 5])
         self.assertIn("approval_consumed", report["issues"])
         self.assertIn("repeated_call", report["issues"])
+
+    def test_other_tools_can_block_a_passing_approval(self):
+        from components.trace_analytics import eligible_case
+        for error in ({"status": "denied"}, {"error": "timeout"}, {"status": "FAILED"}, {"success": False}):
+            row = samples()[0]
+            row["events"].extend([{"type": "tool_call", "id": "c2", "name": "receipt"},
+                                  {"type": "tool_result", "id": "c2", **error}])
+            report = analyze_trace(row)
+            self.assertEqual(report["verdict"], "fail")
+            self.assertEqual(report["calls"][0]["verdict"], "pass")
+            self.assertIn("tool_error", report["issues"])
+            self.assertFalse(eligible_case(report))

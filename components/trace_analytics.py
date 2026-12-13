@@ -90,8 +90,12 @@ def analyze_trace(record: dict, tool: str = DEFAULT_TOOL) -> dict:
             call = pending.pop(ident)
             if call is not None:
                 call["result"] = i
-                if event.get("error") or event.get("status") in ("error", "failed", "denied"):
-                    issues.add("tool_error")
+            # A failed dependency blocks the entire trace, even when the
+            # approval policy is checking a different tool.
+            status = event.get("status")
+            if (event.get("error") or event.get("success") is False or
+                    isinstance(status, str) and status.strip().lower() in ("error", "failed", "denied")):
+                issues.add("tool_error")
             continue
         if kind != "tool_call" or not _text(ident) or ident in seen or not _text(event.get("name")):
             return _invalid("invalid_call", i)
@@ -122,7 +126,7 @@ def analyze_trace(record: dict, tool: str = DEFAULT_TOOL) -> dict:
         issues.add("repeated_call")
     if pending:
         issues.add("missing_result")
-    if any(c["verdict"] == "fail" for c in calls):
+    if "tool_error" in issues or any(c["verdict"] == "fail" for c in calls):
         verdict = "fail"
     elif pending or not complete or any(c["verdict"] == "unknown" for c in calls):
         verdict = "unknown"
