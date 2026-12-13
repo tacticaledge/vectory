@@ -55,6 +55,19 @@ class TraceTests(unittest.TestCase):
         self.assertIn("approval_consumed", report["issues"])
         self.assertIn("repeated_call", report["issues"])
 
+    def test_missing_results_are_scoped_to_the_selected_tool(self):
+        other = {"type": "tool_call", "id": "c2", "name": "receipt", "arguments": {"order": "R17"}}
+        row = samples()[0]
+        row["events"].append(other)
+        for events, expected in [([other], "not_applicable"), (row["events"], "pass")]:
+            report = analyze_trace({**row, "events": events})
+            self.assertEqual(report["verdict"], expected)
+            self.assertNotIn("missing_result", report["issues"])
+        row["events"].pop(-2)
+        report = analyze_trace(row)
+        self.assertEqual(report["verdict"], "unknown")
+        self.assertIn("missing_result", report["issues"])
+
     def test_other_tools_can_block_a_passing_approval(self):
         from components.trace_analytics import eligible_case
         for error in ({"status": "denied"}, {"error": "timeout"}, {"status": "FAILED"}, {"success": False}):

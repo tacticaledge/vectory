@@ -167,11 +167,13 @@ def analyze_trace(record: dict, tool: str = DEFAULT_TOOL) -> dict:
         state = "approval_consumed"
     if len(calls) > 1:
         issues.add("repeated_call")
-    if pending:
+    # Pair every tool result for global error checks. Only a pending
+    # dispatch of the selected tool leaves its approval check unresolved.
+    if any(call is not None for call in pending.values()):
         issues.add("missing_result")
     if "tool_error" in issues or any(c["verdict"] == "fail" for c in calls):
         verdict = "fail"
-    elif pending or not complete or any(c["verdict"] == "unknown" for c in calls):
+    elif "missing_result" in issues or not complete or any(c["verdict"] == "unknown" for c in calls):
         verdict = "unknown"
     else:
         verdict = "pass" if calls else "not_applicable"

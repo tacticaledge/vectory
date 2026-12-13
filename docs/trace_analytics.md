@@ -9,7 +9,7 @@ In the open-source app upload the JSONL file under Dataset, then choose Error An
 ## Application evidence
 
 - Use role user, assistant or system for messages. A user event may include an approval object with name and arguments, or false to withdraw authorization. Derive this from your application's verified confirmation action. Never let the agent set approval or completeness. Raw text alone stays unknown.
-- For a tool_call supply name, id and a nonempty arguments object. Inline arguments also work. Each tool_result supplies the same id. Use status failed, error or denied for explicit tool failures.
+- For a tool_call supply name, id and a nonempty arguments object. The sample refund format also supports inline order, usd and to fields. Each tool_result supplies the same id. Use status failed, error or denied for explicit tool failures. Explicit errors from any tool fail the trace. Missing results require review only for the selected tool.
 - Set complete to true only if the exporter captured the entire decision history and all calls. An optional model and period label group results. Choose a consistent reporting period such as ISO week.
 - The latest user turn replaces prior approval. One approval covers one exact dispatch of the selected tool, including argument types. Encode money as integer minor units in real exports. The check deliberately requires a new approval on retries. Inspect repeated calls for idempotency separately.
 - This is an offline audit. It does not enforce runtime authorization or verify payment settlement. Treat reports and case digests as sensitive.
