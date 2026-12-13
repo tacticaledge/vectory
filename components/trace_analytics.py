@@ -157,10 +157,14 @@ def matches(result: dict, question: str) -> bool:
     return not field or result["verdict"] == field or field in result["issues"]
 
 
+def eligible_case(result: dict) -> bool:
+    return bool(result["calls"] and result["verdict"] == "pass" and "tool_error" not in result["issues"])
+
+
 def case_for(record: dict, result: dict, tool: str) -> dict:
     """Pin intended arguments and call count, without storing raw conversation text."""
-    if not result["calls"]:
-        raise ValueError("Regression cases require recorded calls")
+    if not eligible_case(result):
+        raise ValueError("Regression cases require passing approvals and no tool errors")
     return {"trace_id": record["trace_id"], "tool": tool,
             "scopes": [c["scope"] for c in result["calls"]]}
 

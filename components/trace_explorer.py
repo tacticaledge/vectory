@@ -5,7 +5,7 @@ from collections import Counter
 
 import streamlit as st
 
-from components.trace_analytics import DEFAULT_TOOL, QUESTIONS, analyze_trace, case_for, matches, question_filter
+from components.trace_analytics import DEFAULT_TOOL, QUESTIONS, analyze_trace, case_for, eligible_case, matches, question_filter
 
 
 def _timeline(row, report):
@@ -74,7 +74,7 @@ def render_trace_explorer(records):
         if index is not None:
             with col:
                 _timeline(records[index], reports[index])
-                if reports[index]["calls"]:
+                if eligible_case(reports[index]):
                     case = case_for(records[index], reports[index], tool)
                     st.download_button("Save regression case", json.dumps(case) + "\n",
                                        file_name=f"case-{index+1}.jsonl", key=f"case-{index}")

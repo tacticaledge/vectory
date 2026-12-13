@@ -23,7 +23,7 @@ vectory trace-check data/trace_analytics/refunds.jsonl --save-cases refund-cases
 vectory trace-check data/trace_analytics/refunds.jsonl --question "Which refunds happened before approval?"
 ```
 
-Review the case list and keep it under version control. Record fresh executions using stable test identifiers for each case. The checks compare the ordered tool argument digests and call count and require a passing approval. They never replay transactions. Do not bless incorrect arguments by taking them from an unchecked failure.
+Only passing traces with no explicit tool errors are eligible for saving, so the example saves A alone. To cover B, capture a corrected execution and approve its arguments first. Review the case list and keep it under version control. Record fresh executions using stable test identifiers for each case. The checks compare the ordered tool argument digests and call count and require a passing approval. They never replay transactions. Do not bless incorrect arguments by taking them from an unchecked failure.
 
 ```sh
 vectory trace-check candidate.jsonl --require-cases refund-cases.jsonl --out candidate-report.json

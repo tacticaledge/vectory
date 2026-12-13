@@ -32,6 +32,10 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.check("--save-cases", self.cases, "--question", "Which tools returned errors?"), 1)
         self.assertEqual(json.loads(self.report.read_text())["results"], [])
         self.assertNotIn("Visa", Path(self.cases).read_text())
+        self.assertEqual([json.loads(line)["trace_id"] for line in Path(self.cases).read_text().splitlines()], ["A"])
+        self.cases = str(self.root / "approved.jsonl")
+        self.write(a, dict(a, trace_id="B"))
+        self.assertEqual(self.check("--save-cases", self.cases), 0)
         self.write(a)
         self.assertEqual(self.check("--require-cases", self.cases), 1)
         self.assertEqual(json.loads(self.report.read_text())["missing_cases"], ["B"])
@@ -41,6 +45,15 @@ class CliTests(unittest.TestCase):
         a["events"][1]["approval"]["arguments"]["usd"] = 49
         self.write(a, dict(a, trace_id="B"))
         self.assertEqual(self.check("--require-cases", self.cases), 1)
+
+    def test_no_failed_unknown_or_error_baselines(self):
+        a, b = samples()
+        incomplete = dict(a, trace_id="C", complete=False)
+        a["events"][-1]["status"] = "denied"
+        self.write(a, b, incomplete)
+        with self.assertRaisesRegex(ValueError, "No passing"):
+            self.check("--save-cases", self.cases)
+        self.assertFalse(Path(self.cases).exists())
 
     def test_report_and_errors(self):
         a, b = samples()

@@ -4,7 +4,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from components.trace_analytics import DEFAULT_TOOL, analyze_trace, case_for, matches, question_filter
+from components.trace_analytics import DEFAULT_TOOL, analyze_trace, case_for, eligible_case, matches, question_filter
 
 
 def register(subparsers):
@@ -81,10 +81,10 @@ def run(args):
             trends.setdefault(period, {}).setdefault(model, Counter())[result["verdict"]] += 1
         if matches(result, field):
             results.append({"trace_id": key, "model": model, **result})
-        case = case_for(record, result, args.tool) if result["calls"] else None
+        case = case_for(record, result, args.tool) if eligible_case(result) else None
         if args.save_cases and case:
             cases.append(case)
-        if key in expected and (case != expected.pop(key) or result["verdict"] != "pass" or "tool_error" in result["issues"]):
+        if key in expected and case != expected.pop(key):
             changed.append(key)
         if "tool_error" in result["issues"]:
             counts["tool_error"] += 1
@@ -92,7 +92,7 @@ def run(args):
         raise ValueError("Empty trace export")
     if args.save_cases:
         if not cases:
-            raise ValueError("No recorded calls to save")
+            raise ValueError("No passing traces eligible for regression cases")
         with args.save_cases.open("x", encoding="utf-8") as output:
             for case in cases:
                 output.write(json.dumps(case) + "\n")
