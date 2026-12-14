@@ -16,6 +16,7 @@ MAX_REUSED_RESULTS = 5000
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .base import BaseEvaluator
+from .calibration import TOP_LOGPROBS, calibration_fields, supports_calibration
 from .rubric import (
     RubricJudgeResponse,
     parse_rubric_response,
@@ -141,6 +142,7 @@ class LLMJudgeEvaluator(BaseEvaluator):
         aws_region: str = None,
         result_cache: dict = None,
         rubric: dict = None,
+        calibrated_scores: bool = False,
     ):
         self.provider = provider
         self.api_key = api_key
@@ -161,6 +163,11 @@ class LLMJudgeEvaluator(BaseEvaluator):
         self.rubric = parse_rubric_spec(rubric) if rubric is not None else None
         if decision_mode == "rubric" and self.rubric is None:
             raise ValueError("rubric decision_mode requires a rubric spec")
+        if calibrated_scores and not supports_calibration(decision_mode):
+            # A rubric score is already continuous and comes from the per-criterion
+            # verdicts, so there is no single verdict token to weigh.
+            raise ValueError("calibrated_scores supports the binary and scale_1_5 decision modes")
+        self.calibrated_scores = calibrated_scores
         self.client = self._init_client()
 
     def _default_model(self) -> str:
@@ -296,6 +303,7 @@ class LLMJudgeEvaluator(BaseEvaluator):
             max_tokens=500,
             temperature=0.3,
             response_schema=self._response_schema(),
+            top_logprobs=TOP_LOGPROBS if self.calibrated_scores else None,
         )
 
     def _call_anthropic(self, prompt: str) -> Completion:
@@ -309,7 +317,9 @@ class LLMJudgeEvaluator(BaseEvaluator):
         )
 
     def _result_key(self, prompt: str) -> str:
-        identity = [self.provider, self.model, self.decision_mode, prompt]
+        # The calibration flag is part of the identity: a verdict judged without logprobs
+        # carries no continuous score, so it must not be reused for a calibrated run.
+        identity = [self.provider, self.model, self.decision_mode, self.calibrated_scores, prompt]
         if self.decision_mode == "rubric":
             identity.append(self.rubric.fingerprint())
         return hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
@@ -351,6 +361,10 @@ class LLMJudgeEvaluator(BaseEvaluator):
             result = self._parse_response(completion.text)
         except Exception as e:
             return {"score": None, "reasoning": None, "error": str(e), **usage_fields}
+        if self.calibrated_scores:
+            # The discrete verdict above is untouched; the expectation over the verdict
+            # token's rubric labels is recorded beside it, or flagged when unavailable.
+            result = {**result, **calibration_fields(completion.token_logprobs, self.decision_mode)}
         # Only verdicts with a score are reused; a 1-5 reply without one is retried next run.
         if result_key is not None and result.get("score") is not None:
             self._remember(result_key, result)

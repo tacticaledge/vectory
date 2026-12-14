@@ -329,6 +329,22 @@ Reasoning: [Your explanation]"""
             help="Use {input}, {output}, and {reference} as placeholders"
         )
 
+    calibrated_scores = st.checkbox(
+        "Probability-weighted scores (OpenAI only)",
+        value=False,
+        help=(
+            "Records a continuous score beside each verdict: the expectation over the rubric "
+            "labels, weighted by the candidate probabilities the model had at the verdict "
+            "token. It separates items that share one discrete verdict and leaves the verdict "
+            "and the pass rate unchanged. Only OpenAI returns logprobs."
+        ),
+    )
+    if calibrated_scores and provider != "openai":
+        st.caption(
+            f"{provider_label(provider)} does not return logprobs, so rows will be flagged "
+            "`logprobs_unavailable` and keep only their discrete verdict."
+        )
+
     reuse_results = st.checkbox(
         "Reuse earlier verdicts for identical prompts",
         value=True,
@@ -499,6 +515,7 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
                 result_cache=(
                     st.session_state.setdefault("llm_judge_result_cache", {}) if reuse_results else None
                 ),
+                calibrated_scores=calibrated_scores,
             )
         except Exception as e:
             st.error(f"Error initializing evaluator: {e}")
@@ -584,6 +601,20 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
                     )
                     st.plotly_chart(fig, width="stretch")
 
+            if calibrated_scores:
+                section_header("🎯 Probability-Weighted Scores", style="info")
+                continuous = get_result_column(results, "continuous_score").dropna()
+                uncalibrated = int(
+                    get_result_column(results, "logprobs_unavailable").fillna(False).astype(bool).sum()
+                )
+                if len(continuous) > 0:
+                    animated_metric("Mean Expected Score", f"{continuous.mean():.3f}", "🎯", delay=1)
+                st.caption(
+                    f"Expectation over the rubric labels at the verdict token, for {len(continuous)} rows. "
+                    f"{uncalibrated} rows had no usable logprobs and keep only their discrete verdict. "
+                    "The verdicts and the pass rate above are unchanged by this mode."
+                )
+
             usage_summary = summarize_usage(results)
             if usage_summary:
                 section_header("💵 Actual Usage", style="warning")
@@ -630,6 +661,8 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
             else:
                 display_df["Score"] = results["score"].values
                 display_df["Reasoning"] = results["reasoning"].values
+            if "continuous_score" in results.columns:
+                display_df["Expected Score"] = results["continuous_score"].values
             if "cost_usd" in results.columns:
                 display_df["Tokens In"] = (
                     results["input_tokens"] + results["cached_input_tokens"] + results["cache_write_tokens"]

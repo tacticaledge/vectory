@@ -14,7 +14,7 @@
 ## Features
 
 - **📊 Dataset Management** - Upload JSON, CSV, or PDF files. Automatic column detection and mapping.
-- **🤖 LLM-as-Judge** - Run critique-first binary judges by default, score weighted checklist rubrics per criterion, import promoted failure-mode evaluators, and retain exploratory 1–5 scoring for compatibility. Each run records per-row token usage and list-price cost, including cache reads and reasoning tokens.
+- **🤖 LLM-as-Judge** - Run critique-first binary judges by default, score weighted checklist rubrics per criterion, import promoted failure-mode evaluators, and retain exploratory 1–5 scoring for compatibility. Optionally record a probability-weighted score beside each verdict to separate tied items. Each run records per-row token usage and list-price cost, including cache reads and reasoning tokens.
 - **📏 Rule-Based Metrics** - Calculate BLEU, ROUGE, exact match, Levenshtein similarity, and regex patterns.
 - **🔍 Error Analysis** - Review diverse trace samples, capture expert Pass/Fail critiques, discover failure modes, find related examples, and promote focused evaluators.
 - **🔎 RAG Metrics** - Score retrieval rankings with precision@k, recall@k, MRR, and NDCG@k from the app or `vectory rag`, plus context relevance, faithfulness, and answer completeness.
@@ -289,6 +289,7 @@ Choose your evaluation method:
 - Start with a critique-first binary Pass/Fail decision
 - Decompose a broad requirement into a weighted checklist rubric and score it per criterion
 - Load a focused evaluator promoted from observed failure modes
+- Turn on **Probability-weighted scores** in Advanced Settings to record a continuous score beside each verdict, computed from the candidate probabilities at the verdict token ([G-Eval](https://arxiv.org/abs/2303.16634)); see [the workflow guide](docs/evaluation_workflow.md#weigh-a-verdict-by-its-token-probabilities)
 - Select OpenAI, Anthropic, or Claude on Amazon Bedrock and run batch predictions
 - Validate predictions against held-out domain-expert labels before release gating
 
@@ -525,6 +526,7 @@ vectory/
 │   ├── mteb_evaluator.py    # Embedding evaluation
 │   └── evaluators/          # Evaluation implementations
 │       ├── llm_judge.py
+│       ├── calibration.py   # Probability-weighted verdict scores
 │       ├── rubric.py        # Checklist rubric scoring
 │       ├── rag_metrics.py   # Retrieval ranking and RAG metrics
 │       └── metrics.py

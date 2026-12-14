@@ -28,9 +28,49 @@ class BilledCompletionError(ValueError):
 
 
 @dataclass(frozen=True)
+class TokenLogprobs:
+    """One output position: the token the model wrote and the candidates it weighed.
+
+    ``top_logprobs`` holds ``(token, logprob)`` pairs including the written token, as the
+    Chat Completions API reports them.
+    """
+
+    token: str
+    top_logprobs: tuple[tuple[str, float], ...] = ()
+
+
+@dataclass(frozen=True)
 class Completion:
     text: str
     usage: TokenUsage | None
+    # Per-position candidates, when the call requested them and the provider reports them.
+    token_logprobs: tuple[TokenLogprobs, ...] | None = None
+
+
+def _token_logprobs(logprobs: Any) -> tuple[TokenLogprobs, ...] | None:
+    """Normalize Chat Completions logprobs, or None when the response reported none.
+
+    A position whose candidate list is absent keeps the written token and its own
+    logprob, so a provider that reports only the sampled token is still usable.
+    """
+    content = getattr(logprobs, "content", None) if logprobs is not None else None
+    if not isinstance(content, list) or not content:
+        return None
+    positions = []
+    for entry in content:
+        token = getattr(entry, "token", None)
+        if not isinstance(token, str):
+            return None
+        candidates = [
+            (candidate.token, float(candidate.logprob))
+            for candidate in getattr(entry, "top_logprobs", None) or []
+            if isinstance(getattr(candidate, "token", None), str)
+            and isinstance(getattr(candidate, "logprob", None), (int, float))
+        ]
+        if not candidates and isinstance(getattr(entry, "logprob", None), (int, float)):
+            candidates = [(token, float(entry.logprob))]
+        positions.append(TokenLogprobs(token=token, top_logprobs=tuple(candidates)))
+    return tuple(positions)
 
 
 class Bot:
@@ -80,6 +120,7 @@ class Bot:
         response_schema: dict[str, Any] | None = None,
         json_mode: bool = False,
         cache_prefix: str | None = None,
+        top_logprobs: int | None = None,
     ) -> str:
         """Return text from one provider while applying the requested output contract."""
         return self.complete_with_usage(
@@ -89,6 +130,7 @@ class Bot:
             response_schema=response_schema,
             json_mode=json_mode,
             cache_prefix=cache_prefix,
+            top_logprobs=top_logprobs,
         ).text
 
     def complete_with_usage(
@@ -100,12 +142,17 @@ class Bot:
         response_schema: dict[str, Any] | None = None,
         json_mode: bool = False,
         cache_prefix: str | None = None,
+        top_logprobs: int | None = None,
     ) -> Completion:
         """Return text plus billed token usage.
 
         ``cache_prefix`` marks the stable leading text of the last user message as
         cacheable on Anthropic. OpenAI caches stable prefixes automatically.
+
+        ``top_logprobs`` asks for that many candidate tokens per output position. Only
+        the Chat Completions API reports them, so the Messages API returns no logprobs.
         """
+        logprobs = None
         if self.provider == "openai":
             response_format = None
             if response_schema is not None:
@@ -125,9 +172,16 @@ class Bot:
                 max_tokens=max_tokens,
                 temperature=temperature,
                 **({"response_format": response_format} if response_format else {}),
+                **(
+                    {"logprobs": True, "top_logprobs": top_logprobs}
+                    if top_logprobs is not None
+                    else {}
+                ),
             )
-            content = response.choices[0].message.content
+            choice = response.choices[0]
+            content = choice.message.content
             usage = usage_from_openai(getattr(response, "usage", None))
+            logprobs = _token_logprobs(getattr(choice, "logprobs", None))
         else:
             # Current Claude models reject non-default sampling parameters, so temperature is not sent.
             system, provider_messages = self._anthropic_messages(messages, cache_prefix)
@@ -154,7 +208,7 @@ class Bot:
                 raise BilledCompletionError("anthropic reached max_tokens before completing its response", usage)
         if not isinstance(content, str) or not content.strip():
             raise BilledCompletionError(f"{self.provider} returned an empty completion", usage)
-        return Completion(text=content, usage=usage)
+        return Completion(text=content, usage=usage, token_logprobs=logprobs)
 
     def count_input_tokens(self, messages: list[dict[str, str]]) -> int | None:
         """Return the exact input token count where the provider exposes one, else None.
