@@ -35,6 +35,7 @@ def make_evaluator(decision_mode="binary", rubric=None):
     evaluator.include_reference = True
     evaluator.result_cache = None
     evaluator.rubric = parse_rubric_spec(rubric) if rubric else None
+    evaluator.probability_weighted_scores = False
     return evaluator
 
 

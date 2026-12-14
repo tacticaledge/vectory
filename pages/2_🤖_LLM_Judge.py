@@ -329,6 +329,23 @@ Reasoning: [Your explanation]"""
             help="Use {input}, {output}, and {reference} as placeholders"
         )
 
+    probability_weighted_scores = st.checkbox(
+        "Probability-weighted scores (OpenAI only)",
+        value=False,
+        help=(
+            "Records a continuous score beside each verdict: the expectation over the rubric "
+            "labels, weighted by the candidate probabilities the model had at the verdict "
+            "token. It separates items that share one discrete verdict and leaves the verdict "
+            "and the pass rate unchanged. These are the model's own token probabilities, not "
+            "probabilities calibrated against human labels. Only OpenAI returns logprobs."
+        ),
+    )
+    if probability_weighted_scores and provider != "openai":
+        st.caption(
+            f"{provider_label(provider)} does not return logprobs, so rows will be flagged "
+            "`logprobs_unavailable` and keep only their discrete verdict."
+        )
+
     reuse_results = st.checkbox(
         "Reuse earlier verdicts for identical prompts",
         value=True,
@@ -499,6 +516,7 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
                 result_cache=(
                     st.session_state.setdefault("llm_judge_result_cache", {}) if reuse_results else None
                 ),
+                probability_weighted_scores=probability_weighted_scores,
             )
         except Exception as e:
             st.error(f"Error initializing evaluator: {e}")
@@ -584,6 +602,21 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
                     )
                     st.plotly_chart(fig, width="stretch")
 
+            if probability_weighted_scores:
+                section_header("🎯 Probability-Weighted Scores", style="info")
+                continuous = get_result_column(results, "continuous_score").dropna()
+                # Counted from the rows that carry a score, so rows that failed before the
+                # weighting ran are reported as unweighted rather than dropped.
+                unweighted = len(results) - len(continuous)
+                if len(continuous) > 0:
+                    animated_metric("Mean Expected Score", f"{continuous.mean():.3f}", "🎯", delay=1)
+                st.caption(
+                    f"Expectation over the rubric labels at the verdict token, for {len(continuous)} rows. "
+                    f"{unweighted} rows carry no probability-weighted score and keep only the "
+                    "discrete verdict they were able to produce. "
+                    "The verdicts and the pass rate above are unchanged by this mode."
+                )
+
             usage_summary = summarize_usage(results)
             if usage_summary:
                 section_header("💵 Actual Usage", style="warning")
@@ -630,6 +663,8 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
             else:
                 display_df["Score"] = results["score"].values
                 display_df["Reasoning"] = results["reasoning"].values
+            if "continuous_score" in results.columns:
+                display_df["Expected Score"] = results["continuous_score"].values
             if "cost_usd" in results.columns:
                 display_df["Tokens In"] = (
                     results["input_tokens"] + results["cached_input_tokens"] + results["cache_write_tokens"]
