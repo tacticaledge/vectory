@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,6 +48,15 @@ class Completion:
     token_logprobs: tuple[TokenLogprobs, ...] | None = None
 
 
+def _usable_logprob(value: Any) -> bool:
+    """Return whether a reported logprob is a finite number a probability can come from.
+
+    ``inf`` and ``NaN`` are dropped rather than carried forward: exponentiating them would
+    abort the caller or yield a score that is not a probability.
+    """
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def _token_logprobs(logprobs: Any) -> tuple[TokenLogprobs, ...] | None:
     """Normalize Chat Completions logprobs, or None when the response reported none.
 
@@ -65,9 +75,9 @@ def _token_logprobs(logprobs: Any) -> tuple[TokenLogprobs, ...] | None:
             (candidate.token, float(candidate.logprob))
             for candidate in getattr(entry, "top_logprobs", None) or []
             if isinstance(getattr(candidate, "token", None), str)
-            and isinstance(getattr(candidate, "logprob", None), (int, float))
+            and _usable_logprob(getattr(candidate, "logprob", None))
         ]
-        if not candidates and isinstance(getattr(entry, "logprob", None), (int, float)):
+        if not candidates and _usable_logprob(getattr(entry, "logprob", None)):
             candidates = [(token, float(entry.logprob))]
         positions.append(TokenLogprobs(token=token, top_logprobs=tuple(candidates)))
     return tuple(positions)

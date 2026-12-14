@@ -127,6 +127,103 @@ def test_verdict_position_without_any_rubric_label_is_flagged_not_scored():
     }
 
 
+def test_non_finite_candidate_logprobs_are_dropped_instead_of_exponentiated():
+    reply = (
+        TokenLogprobs(token="Score"),
+        TokenLogprobs(token=":"),
+        TokenLogprobs(
+            token=" 4",
+            top_logprobs=(("4", float("inf")), ("5", float("nan")), ("3", math.log(0.25))),
+        ),
+    )
+
+    probabilities = label_probabilities(reply, "scale_1_5")
+
+    # Only the finite candidate carries probability, so it takes the whole renormalized mass.
+    assert probabilities == {"3": pytest.approx(1.0)}
+    assert expected_score(probabilities, "scale_1_5") == pytest.approx(3.0)
+
+
+def test_a_position_whose_candidates_are_all_non_finite_leaves_the_row_flagged():
+    reply = (
+        TokenLogprobs(token="Score"),
+        TokenLogprobs(token=":"),
+        TokenLogprobs(token=" 4", top_logprobs=(("4", float("inf")),)),
+    )
+
+    assert calibration_fields(reply, "scale_1_5") == {
+        "continuous_score": None,
+        "logprobs_unavailable": True,
+    }
+
+
+def test_non_finite_provider_logprobs_do_not_abort_the_batch():
+    class Completions:
+        def create(self, **kwargs):
+            candidates = [
+                SimpleNamespace(token="4", logprob=float("inf")),
+                SimpleNamespace(token="5", logprob=float("nan")),
+            ]
+            logprobs = SimpleNamespace(
+                content=[SimpleNamespace(token="4", logprob=float("inf"), top_logprobs=candidates)]
+            )
+            choice = SimpleNamespace(
+                message=SimpleNamespace(content="Score: 4\nReasoning: Fine"), logprobs=logprobs
+            )
+            return SimpleNamespace(choices=[choice], usage=None)
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    bot = Bot(provider="openai", api_key="unused", model="gpt-5-mini", client=client)
+    evaluator = make_evaluator("unused", None)
+    evaluator.client = bot
+
+    results = evaluator.evaluate_batch(["a", "b"])
+
+    assert results["score"].tolist() == [4, 4]
+    assert results["continuous_score"].isna().all()
+    assert results["logprobs_unavailable"].tolist() == [True, True]
+    assert "error" not in results.columns
+
+
+def test_reply_without_a_parsed_verdict_is_not_given_a_continuous_score():
+    # The parser reads no score from this reply, so the digit in the critique is prose and
+    # must not be published as a calibrated verdict.
+    reply = "Reasoning: The response addresses 4 requirements.\nRating = 4"
+    tokens = (
+        TokenLogprobs(token="Reasoning: The response addresses "),
+        position("4", {"4": 0.7, "5": 0.3}),
+        TokenLogprobs(token=" requirements.\nRating = 4"),
+    )
+    evaluator = make_evaluator(reply, tokens)
+
+    result = evaluator.evaluate_single("Answer")
+
+    assert result["score"] is None
+    assert "continuous_score" not in result
+    assert "score_probabilities" not in result
+
+
+def test_rows_without_a_continuous_score_are_counted_from_the_scored_rows():
+    source = JUDGE_PAGE.read_text(encoding="utf-8")
+
+    # A row that failed before calibration ran carries neither column, so the summary
+    # counts what is missing rather than reading a flag that was never written.
+    assert "uncalibrated = len(results) - len(continuous)" in source
+
+
+def test_a_failed_row_carries_no_calibration_columns():
+    evaluator = make_evaluator("Score: 4\nReasoning: Fine", scale_reply({"4": 1.0}))
+    evaluator.client = SimpleNamespace(
+        complete_with_usage=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("rate limit"))
+    )
+
+    result = evaluator.evaluate_single("Answer")
+
+    assert result["error"] == "rate limit"
+    assert "continuous_score" not in result
+    assert "logprobs_unavailable" not in result
+
+
 def test_pass_rate_over_discrete_verdicts_is_unchanged_by_the_mode():
     reply = '{"critique": "Grounded and complete.", "result": "Pass"}'
     tokens = (

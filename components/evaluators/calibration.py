@@ -81,7 +81,9 @@ def label_probabilities(
 
     Empty when the provider reported no logprobs, when the reply wrote no verdict token,
     or when none of that position's candidates spell a rubric label. Candidates spelling
-    the same label, such as "4" and " 4", pool their probability.
+    the same label, such as "4" and " 4", pool their probability. A candidate whose
+    logprob is not finite carries no usable probability and is dropped, so an odd provider
+    value leaves the row uncalibrated instead of aborting the run.
     """
     labels = LABEL_VALUES.get(decision_mode)
     if not token_logprobs or labels is None:
@@ -92,7 +94,7 @@ def label_probabilities(
     mass: dict[str, float] = {}
     for token, logprob in position.top_logprobs:
         label = _label(token, labels)
-        if label is not None:
+        if label is not None and math.isfinite(logprob):
             mass[label] = mass.get(label, 0.0) + math.exp(logprob)
     total = sum(mass.values())
     if total <= 0:

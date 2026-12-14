@@ -361,9 +361,11 @@ class LLMJudgeEvaluator(BaseEvaluator):
             result = self._parse_response(completion.text)
         except Exception as e:
             return {"score": None, "reasoning": None, "error": str(e), **usage_fields}
-        if self.calibrated_scores:
+        if self.calibrated_scores and result.get("score") is not None:
             # The discrete verdict above is untouched; the expectation over the verdict
             # token's rubric labels is recorded beside it, or flagged when unavailable.
+            # A reply the parser read no verdict from is never calibrated: its
+            # label-shaped tokens are critique text, not a decision.
             result = {**result, **calibration_fields(completion.token_logprobs, self.decision_mode)}
         # Only verdicts with a score are reused; a 1-5 reply without one is retried next run.
         if result_key is not None and result.get("score") is not None:

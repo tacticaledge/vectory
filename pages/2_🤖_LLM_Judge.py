@@ -604,14 +604,15 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
             if calibrated_scores:
                 section_header("🎯 Probability-Weighted Scores", style="info")
                 continuous = get_result_column(results, "continuous_score").dropna()
-                uncalibrated = int(
-                    get_result_column(results, "logprobs_unavailable").fillna(False).astype(bool).sum()
-                )
+                # Counted from the rows that carry a score, so rows that failed before
+                # calibration ran are reported as uncalibrated rather than dropped.
+                uncalibrated = len(results) - len(continuous)
                 if len(continuous) > 0:
                     animated_metric("Mean Expected Score", f"{continuous.mean():.3f}", "🎯", delay=1)
                 st.caption(
                     f"Expectation over the rubric labels at the verdict token, for {len(continuous)} rows. "
-                    f"{uncalibrated} rows had no usable logprobs and keep only their discrete verdict. "
+                    f"{uncalibrated} rows carry no probability-weighted score and keep only the "
+                    "discrete verdict they were able to produce. "
                     "The verdicts and the pass rate above are unchanged by this mode."
                 )
 
