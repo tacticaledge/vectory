@@ -77,8 +77,12 @@ def _verdict_position(
     mistaken for the verdict. When that position spells no rubric label, as in the
     out-of-scale "Score: 8" the discrete parser clamps, the reply wrote no verdict this
     module can weigh and a later label-shaped token in the critique is not read in its
-    place. A reply that never wrote the anchor falls back to its first label-shaped token,
-    which is the token the discrete parser read its verdict from.
+    place. A provider may also write the anchor and the verdict as one token, as in a
+    single "Score: 4": that position's candidates weigh the whole string rather than the
+    rubric labels, so the reply carries no verdict position to read, and the critique
+    token written before the anchor is not read in its place either. A reply that never
+    wrote the anchor falls back to its first label-shaped token, which is the token the
+    discrete parser read its verdict from.
     """
     fallback = None
     written = ""
@@ -89,6 +93,14 @@ def _verdict_position(
             continue
         if anchored:
             return position if _label(position.token, labels) is not None else None
+        _, anchor_written, after_anchor = written.casefold().partition(anchor)
+        if anchor_written:
+            # The anchor completes inside this token, so anything the reply wrote after it
+            # here is the verdict. Only an anchor this token merely closes, such as a
+            # '"result"' field name, leaves the verdict to a later position.
+            if not _is_blank(after_anchor):
+                return None
+            continue
         if fallback is None and _label(position.token, labels) is not None:
             fallback = position
     return fallback

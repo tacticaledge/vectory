@@ -339,6 +339,40 @@ def test_binary_verdict_is_read_after_the_critique_not_from_a_word_inside_it():
     assert expected_score(probabilities, "binary") == pytest.approx(0.3)
 
 
+def test_anchor_and_verdict_in_one_token_is_flagged_not_read_from_the_critique():
+    # A provider may write the anchor and the verdict as a single token. Its candidates
+    # weigh that whole string rather than the rubric labels, so the row is uncalibrated;
+    # the "pass" written earlier in the critique is prose and must not be weighed instead.
+    tokens = (
+        TokenLogprobs(token='{"critique": "The refund step would '),
+        position("pass", {"pass": 0.9, "fail": 0.1}),
+        TokenLogprobs(token=' review.", '),
+        position('"result": "Fail"}', {'"result": "Fail"}': 0.7, '"result": "Pass"}': 0.3}),
+    )
+
+    assert label_probabilities(tokens, "binary") == {}
+    assert calibration_fields(tokens, "binary") == {
+        "continuous_score": None,
+        "logprobs_unavailable": True,
+    }
+
+
+def test_anchor_ending_a_token_still_weighs_the_verdict_that_follows_it():
+    # The anchor may close a token of its own; the verdict is then the next written
+    # token, and recognizing the anchor inside a token must not skip it.
+    tokens = (
+        TokenLogprobs(token='{"critique": "Grounded.", "result"'),
+        TokenLogprobs(token=': "'),
+        position("Pass", {"Pass": 0.8, "Fail": 0.2}),
+        TokenLogprobs(token='"}'),
+    )
+
+    assert label_probabilities(tokens, "binary") == {
+        "pass": pytest.approx(0.8),
+        "fail": pytest.approx(0.2),
+    }
+
+
 def test_tied_discrete_verdicts_are_separated_and_ranked_by_the_continuous_score():
     confident = make_evaluator(
         "Score: 4\nReasoning: Mostly correct", scale_reply({"4": 0.9, "3": 0.1})
