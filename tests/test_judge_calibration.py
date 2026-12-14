@@ -144,6 +144,81 @@ def test_non_finite_candidate_logprobs_are_dropped_instead_of_exponentiated():
     assert expected_score(probabilities, "scale_1_5") == pytest.approx(3.0)
 
 
+def test_a_candidate_logprob_above_zero_is_dropped_instead_of_exponentiated():
+    # exp() of a large positive value overflows, so a logprob that is not a
+    # log-probability leaves the row uncalibrated instead of aborting the batch.
+    reply = (
+        TokenLogprobs(token="Score"),
+        TokenLogprobs(token=":"),
+        TokenLogprobs(
+            token=" 4", top_logprobs=(("4", 1000.0), ("5", 0.5), ("3", math.log(0.25)))
+        ),
+    )
+
+    assert label_probabilities(reply, "scale_1_5") == {"3": pytest.approx(1.0)}
+
+
+def test_overflowing_provider_logprobs_do_not_abort_the_batch():
+    class Completions:
+        def create(self, **kwargs):
+            candidates = [SimpleNamespace(token="4", logprob=1000.0)]
+            logprobs = SimpleNamespace(
+                content=[SimpleNamespace(token="4", logprob=1000.0, top_logprobs=candidates)]
+            )
+            choice = SimpleNamespace(
+                message=SimpleNamespace(content="Score: 4\nReasoning: Fine"), logprobs=logprobs
+            )
+            return SimpleNamespace(choices=[choice], usage=None)
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    bot = Bot(provider="openai", api_key="unused", model="gpt-5-mini", client=client)
+    evaluator = make_evaluator("unused", None)
+    evaluator.client = bot
+
+    results = evaluator.evaluate_batch(["a", "b"])
+
+    assert results["score"].tolist() == [4, 4]
+    assert results["continuous_score"].isna().all()
+    assert results["logprobs_unavailable"].tolist() == [True, True]
+    assert "error" not in results.columns
+
+
+def test_out_of_scale_verdict_is_not_calibrated_from_a_digit_in_the_reasoning():
+    # "Score: 8" clamps to a discrete 5, and the "3" written later is prose: calibrating
+    # it would publish a continuous score for a token that is not the verdict.
+    tokens = (
+        TokenLogprobs(token="Score"),
+        TokenLogprobs(token=":"),
+        position(" 8", {" 8": 0.9, " 9": 0.1}),
+        TokenLogprobs(token="\nReasoning: Clearer than option"),
+        position(" 3", {" 3": 0.8, " 4": 0.2}),
+    )
+    evaluator = make_evaluator("Score: 8\nReasoning: Clearer than option 3", tokens)
+
+    result = evaluator.evaluate_single("Answer")
+
+    assert result["score"] == 5
+    assert result["continuous_score"] is None
+    assert result["logprobs_unavailable"] is True
+
+
+def test_verdict_emphasis_written_around_the_label_is_still_calibrated():
+    # "Score: **4**" writes the verdict with markdown emphasis; the emphasis tokens are
+    # not the decision and the label they wrap still carries it.
+    tokens = (
+        TokenLogprobs(token="Score"),
+        TokenLogprobs(token=":"),
+        TokenLogprobs(token=" **"),
+        position("4", {"4": 0.7, "5": 0.3}),
+        TokenLogprobs(token="**\nReasoning: Mostly correct"),
+    )
+
+    assert label_probabilities(tokens, "scale_1_5") == {
+        "4": pytest.approx(0.7),
+        "5": pytest.approx(0.3),
+    }
+
+
 def test_a_position_whose_candidates_are_all_non_finite_leaves_the_row_flagged():
     reply = (
         TokenLogprobs(token="Score"),

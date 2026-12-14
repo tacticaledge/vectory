@@ -34,8 +34,8 @@ VERDICT_ANCHORS = {"binary": '"result"', "scale_1_5": "score:"}
 # Candidates requested per position; the Chat Completions API caps top_logprobs at 20.
 TOP_LOGPROBS = 10
 
-# Punctuation and quoting a provider may tokenize together with the label itself.
-_LABEL_PADDING = " \t\r\n\"'.,:"
+# Punctuation, quoting, and emphasis a provider may tokenize together with the label itself.
+_LABEL_PADDING = " \t\r\n\"'.,:*"
 
 
 def supports_calibration(decision_mode: str) -> bool:
@@ -49,27 +49,47 @@ def _label(token: str, labels: dict[str, float]) -> str | None:
     return normalized if normalized in labels else None
 
 
+def _is_blank(token: str) -> bool:
+    """Return whether a token writes only spacing, quoting, punctuation, or emphasis."""
+    return token.strip(_LABEL_PADDING) == ""
+
+
+def _probability(logprob: float) -> float | None:
+    """Return the probability a reported logprob stands for, or None when it reports none.
+
+    A log-probability is finite and at most 0. A positive value is not one, and
+    exponentiating a large positive value overflows, so such a value is dropped here
+    instead of raising out of the run.
+    """
+    if not math.isfinite(logprob) or logprob > 0.0:
+        return None
+    return math.exp(logprob)
+
+
 def _verdict_position(
     token_logprobs: Sequence[TokenLogprobs], labels: dict[str, float], anchor: str
 ) -> TokenLogprobs | None:
     """Return the position that carries the verdict, or None when no label was written.
 
-    The first label-shaped token after the anchor is the decision: a 1-5 reply writes
-    "Score: 4" and a binary reply writes its result field after the critique, so a digit
-    in a list marker or a "pass" inside the critique is not mistaken for the verdict. A
-    reply that never wrote the anchor falls back to its first label-shaped token, which
-    is the token the discrete parser read its verdict from.
+    The decision is the first position after the anchor that writes more than spacing or
+    punctuation: a 1-5 reply writes "Score: 4" and a binary reply writes its result field
+    after the critique, so a digit in a list marker or a "pass" inside the critique is not
+    mistaken for the verdict. When that position spells no rubric label, as in the
+    out-of-scale "Score: 8" the discrete parser clamps, the reply wrote no verdict this
+    module can weigh and a later label-shaped token in the critique is not read in its
+    place. A reply that never wrote the anchor falls back to its first label-shaped token,
+    which is the token the discrete parser read its verdict from.
     """
     fallback = None
     written = ""
     for position in token_logprobs:
         anchored = anchor in written.casefold()
         written += position.token
-        if _label(position.token, labels) is None:
+        if _is_blank(position.token):
             continue
         if anchored:
-            return position
-        if fallback is None:
+            return position if _label(position.token, labels) is not None else None
+        if fallback is None and _label(position.token, labels) is not None:
             fallback = position
     return fallback
 
@@ -82,8 +102,8 @@ def label_probabilities(
     Empty when the provider reported no logprobs, when the reply wrote no verdict token,
     or when none of that position's candidates spell a rubric label. Candidates spelling
     the same label, such as "4" and " 4", pool their probability. A candidate whose
-    logprob is not finite carries no usable probability and is dropped, so an odd provider
-    value leaves the row uncalibrated instead of aborting the run.
+    logprob is not a log-probability carries no usable probability and is dropped, so an
+    odd provider value leaves the row uncalibrated instead of aborting the run.
     """
     labels = LABEL_VALUES.get(decision_mode)
     if not token_logprobs or labels is None:
@@ -94,8 +114,9 @@ def label_probabilities(
     mass: dict[str, float] = {}
     for token, logprob in position.top_logprobs:
         label = _label(token, labels)
-        if label is not None and math.isfinite(logprob):
-            mass[label] = mass.get(label, 0.0) + math.exp(logprob)
+        probability = _probability(logprob) if label is not None else None
+        if probability is not None:
+            mass[label] = mass.get(label, 0.0) + probability
     total = sum(mass.values())
     if total <= 0:
         return {}
