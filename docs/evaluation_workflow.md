@@ -233,7 +233,7 @@ Rubric scores are diagnostics, not release gates: they are weighted judge opinio
 
 A judge that writes one integer clusters its ratings on a few values: most items tie at the same rating, and the order inside a tie is whatever the sort happened to produce. [G-Eval](https://arxiv.org/abs/2303.16634) ([EMNLP 2023](https://aclanthology.org/2023.emnlp-main.153/)) keeps the same prompt and replaces the integer with the expectation over the rubric labels, `sum_i p(s_i) * s_i`, taken from the candidate tokens the model weighed where it wrote the verdict.
 
-The mode is opt-in and additive. Turn it on with `LLMJudgeEvaluator(..., calibrated_scores=True)` or the **Probability-weighted scores** box in the app's Advanced Settings:
+The mode is opt-in and additive. Turn it on with `LLMJudgeEvaluator(..., probability_weighted_scores=True)` or the **Probability-weighted scores** box in the app's Advanced Settings:
 
 ```python
 from components.evaluators.llm_judge import LLMJudgeEvaluator
@@ -242,7 +242,7 @@ judge = LLMJudgeEvaluator(
     provider="openai",
     api_key=api_key,
     decision_mode="scale_1_5",
-    calibrated_scores=True,
+    probability_weighted_scores=True,
 )
 result = judge.evaluate_single(output, reference, input_text)
 result["score"]             # 4, the discrete verdict, unchanged
@@ -250,11 +250,11 @@ result["continuous_score"]  # 4.2, the expectation over the 1-5 labels
 result["score_probabilities"]  # {"4": 0.6, "5": 0.3, "3": 0.1}
 ```
 
-Each judged row keeps its discrete verdict and gains two fields. `continuous_score` is the expectation and `score_probabilities` holds the renormalized weights behind it. Probability on candidate tokens outside the rubric label set is dropped and the remainder is renormalized to sum to 1, so a stray `the` or a quote never takes score mass; candidates that spell the same label, such as `4` and ` 4`, pool their probability. The verdict position is the first token the reply writes after the response format's own anchor, so a digit in a list marker or the word "pass" inside a critique is not mistaken for the decision. If that token spells no rubric label, as in an out-of-scale `Score: 8` the discrete parser clamps to 5, the row is left uncalibrated rather than weighed from a later label-shaped token in the critique. A provider that writes the anchor and the verdict as a single token, such as one `Score: 4`, leaves the row uncalibrated too: that position's candidates weigh the whole string rather than the rubric labels.
+Each judged row keeps its discrete verdict and gains two fields. `continuous_score` is the expectation and `score_probabilities` holds the renormalized weights behind it. Probability on candidate tokens outside the rubric label set is dropped and the remainder is renormalized to sum to 1, so a stray `the` or a quote never takes score mass; candidates that spell the same label, such as `4` and ` 4`, pool their probability. The verdict position is the first token the reply writes after the response format's own anchor, so a digit in a list marker or the word "pass" inside a critique is not mistaken for the decision. If that token spells no rubric label, as in an out-of-scale `Score: 8` the discrete parser clamps to 5, the row is left unweighted rather than weighed from a later label-shaped token in the critique. A provider that writes the anchor and the verdict as a single token, such as one `Score: 4`, leaves the row unweighted too: that position's candidates weigh the whole string rather than the rubric labels.
 
-Binary judges are supported on the same 0/1 scale as their verdict, which makes `continuous_score` the judge's calibrated probability that the response passes. Checklist rubrics are not: their score already comes from the per-criterion verdicts, so there is no single verdict token to weigh, and asking for one raises instead of guessing.
+Binary judges are supported on the same 0/1 scale as their verdict, so `continuous_score` is the probability the model itself put on writing "Pass" at the verdict token. That is the model's own reported probability, not one calibrated against observed outcomes: nothing in this mode compares it to trusted human labels, and a judge that is 0.9 confident is not thereby right 90% of the time. For calibration in that sense, measure the judge's true-pass and true-fail rates on held-out labels as in [Validate and gate a judge](#validate-and-gate-a-judge). Checklist rubrics are not supported: their score already comes from the per-criterion verdicts, so there is no single verdict token to weigh, and asking for one raises instead of guessing.
 
-Only the Chat Completions API reports logprobs. On Anthropic or Amazon Bedrock, and whenever a response wrote no usable label at its verdict position, the run still completes: the row records `continuous_score` as `None` and the flag `logprobs_unavailable`, so it is never read as a calibrated score it does not have. A row the judge could not score at all, because the call failed or the parser read no verdict from the reply, is left uncalibrated as well and carries no `continuous_score` column value: a continuous score never stands in for a verdict that was never parsed. The app's summary counts every such row as uncalibrated. Discrete verdicts and anything derived from them, including the aggregate pass rate, are identical with the mode on and off.
+Only the Chat Completions API reports logprobs. On Anthropic or Amazon Bedrock, and whenever a response wrote no usable label at its verdict position, the run still completes: the row records `continuous_score` as `None` and the flag `logprobs_unavailable`, so it is never read as a weighted score it does not have. A row the judge could not score at all, because the call failed or the parser read no verdict from the reply, is left unweighted as well and carries no `continuous_score` column value: a continuous score never stands in for a verdict that was never parsed. The app's summary counts every such row as unweighted. Discrete verdicts and anything derived from them, including the aggregate pass rate, are identical with the mode on and off.
 
 Treat the continuous score as a ranking and triage aid, for sorting a tied batch or spotting borderline items, not as a release gate. It is a sharper read of the same unvalidated judge opinion: gate on a binary judge whose true-pass and true-fail rates were measured on held-out human labels.
 

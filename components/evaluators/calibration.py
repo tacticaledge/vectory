@@ -9,6 +9,11 @@ expectation is recorded beside it as a continuous score that separates tied item
 
 Only the labels the rubric declares carry score mass: probability on any other candidate
 token is dropped and the remainder is renormalized, so the weights always sum to 1.
+
+These weights are the model's own token probabilities, renormalized over the rubric
+labels. Nothing here compares them against observed outcomes, so they are not calibrated
+in the sense ``components.eval_workflow.validation`` uses that word, where an evaluator's
+true-pass and true-fail rates are measured against trusted human labels.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ from components.agentic import TokenLogprobs
 
 
 # Score value of each rubric label, by decision mode. A binary judge's expectation is the
-# calibrated probability that the response passes, on the same 0/1 scale as its verdict.
+# probability the model put on writing "Pass", on the same 0/1 scale as its verdict.
 LABEL_VALUES = {
     "binary": {"pass": 1.0, "fail": 0.0},
     "scale_1_5": {"1": 1.0, "2": 2.0, "3": 3.0, "4": 4.0, "5": 5.0},
@@ -38,7 +43,7 @@ TOP_LOGPROBS = 10
 _LABEL_PADDING = " \t\r\n\"'.,:*"
 
 
-def supports_calibration(decision_mode: str) -> bool:
+def supports_probability_weighting(decision_mode: str) -> bool:
     """Return whether a decision mode writes a single verdict token that can be weighed."""
     return decision_mode in LABEL_VALUES
 
@@ -115,7 +120,7 @@ def label_probabilities(
     or when none of that position's candidates spell a rubric label. Candidates spelling
     the same label, such as "4" and " 4", pool their probability. A candidate whose
     logprob is not a log-probability carries no usable probability and is dropped, so an
-    odd provider value leaves the row uncalibrated instead of aborting the run.
+    odd provider value leaves the row unweighted instead of aborting the run.
     """
     labels = LABEL_VALUES.get(decision_mode)
     if not token_logprobs or labels is None:
@@ -143,14 +148,14 @@ def expected_score(probabilities: dict[str, float], decision_mode: str) -> float
     return sum(labels[label] * probability for label, probability in probabilities.items())
 
 
-def calibration_fields(
+def weighted_score_fields(
     token_logprobs: Sequence[TokenLogprobs] | None, decision_mode: str
 ) -> dict[str, Any]:
-    """Return the per-row calibration columns for one judged response.
+    """Return the per-row probability-weighted columns for one judged response.
 
     A response whose verdict position carried no usable label probabilities keeps a
     ``continuous_score`` of None and is flagged, so its discrete verdict still counts and
-    the row is never read as a calibrated score it does not have.
+    the row is never read as a weighted score it does not have.
     """
     probabilities = label_probabilities(token_logprobs, decision_mode)
     score = expected_score(probabilities, decision_mode)

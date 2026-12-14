@@ -329,17 +329,18 @@ Reasoning: [Your explanation]"""
             help="Use {input}, {output}, and {reference} as placeholders"
         )
 
-    calibrated_scores = st.checkbox(
+    probability_weighted_scores = st.checkbox(
         "Probability-weighted scores (OpenAI only)",
         value=False,
         help=(
             "Records a continuous score beside each verdict: the expectation over the rubric "
             "labels, weighted by the candidate probabilities the model had at the verdict "
             "token. It separates items that share one discrete verdict and leaves the verdict "
-            "and the pass rate unchanged. Only OpenAI returns logprobs."
+            "and the pass rate unchanged. These are the model's own token probabilities, not "
+            "probabilities calibrated against human labels. Only OpenAI returns logprobs."
         ),
     )
-    if calibrated_scores and provider != "openai":
+    if probability_weighted_scores and provider != "openai":
         st.caption(
             f"{provider_label(provider)} does not return logprobs, so rows will be flagged "
             "`logprobs_unavailable` and keep only their discrete verdict."
@@ -515,7 +516,7 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
                 result_cache=(
                     st.session_state.setdefault("llm_judge_result_cache", {}) if reuse_results else None
                 ),
-                calibrated_scores=calibrated_scores,
+                probability_weighted_scores=probability_weighted_scores,
             )
         except Exception as e:
             st.error(f"Error initializing evaluator: {e}")
@@ -601,17 +602,17 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
                     )
                     st.plotly_chart(fig, width="stretch")
 
-            if calibrated_scores:
+            if probability_weighted_scores:
                 section_header("🎯 Probability-Weighted Scores", style="info")
                 continuous = get_result_column(results, "continuous_score").dropna()
-                # Counted from the rows that carry a score, so rows that failed before
-                # calibration ran are reported as uncalibrated rather than dropped.
-                uncalibrated = len(results) - len(continuous)
+                # Counted from the rows that carry a score, so rows that failed before the
+                # weighting ran are reported as unweighted rather than dropped.
+                unweighted = len(results) - len(continuous)
                 if len(continuous) > 0:
                     animated_metric("Mean Expected Score", f"{continuous.mean():.3f}", "🎯", delay=1)
                 st.caption(
                     f"Expectation over the rubric labels at the verdict token, for {len(continuous)} rows. "
-                    f"{uncalibrated} rows carry no probability-weighted score and keep only the "
+                    f"{unweighted} rows carry no probability-weighted score and keep only the "
                     "discrete verdict they were able to produce. "
                     "The verdicts and the pass rate above are unchanged by this mode."
                 )

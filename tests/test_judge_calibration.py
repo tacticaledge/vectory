@@ -12,14 +12,15 @@ import pytest
 
 from components.agentic import Bot, Completion, TokenLogprobs
 from components.evaluators.calibration import (
-    calibration_fields,
     expected_score,
     label_probabilities,
+    weighted_score_fields,
 )
 from components.evaluators.llm_judge import LLMJudgeEvaluator
 from components.usage import TokenUsage
 
 JUDGE_PAGE = Path(__file__).resolve().parents[1] / "pages" / "2_🤖_LLM_Judge.py"
+WORKFLOW_DOC = Path(__file__).resolve().parents[1] / "docs" / "evaluation_workflow.md"
 
 
 def position(token: str, probabilities: dict[str, float]) -> TokenLogprobs:
@@ -43,7 +44,7 @@ def scale_reply(probabilities: dict[str, float], verdict: str = "4") -> tuple[To
     )
 
 
-class CalibratedBot:
+class WeightedBot:
     """Stub provider that replays one recorded completion and its logprobs."""
 
     def __init__(self, text, token_logprobs=None):
@@ -60,7 +61,7 @@ class CalibratedBot:
         )
 
 
-def make_evaluator(text, token_logprobs=None, decision_mode="scale_1_5", calibrated=True):
+def make_evaluator(text, token_logprobs=None, decision_mode="scale_1_5", weighted=True):
     evaluator = LLMJudgeEvaluator.__new__(LLMJudgeEvaluator)
     evaluator.provider = "openai"
     evaluator.model = "gpt-5-mini"
@@ -71,8 +72,8 @@ def make_evaluator(text, token_logprobs=None, decision_mode="scale_1_5", calibra
     evaluator.result_cache = None
     evaluator.rubric = None
     evaluator.rate_limit_delay = 0
-    evaluator.calibrated_scores = calibrated
-    evaluator.client = CalibratedBot(text, token_logprobs)
+    evaluator.probability_weighted_scores = weighted
+    evaluator.client = WeightedBot(text, token_logprobs)
     return evaluator
 
 
@@ -121,7 +122,7 @@ def test_missing_logprobs_leave_the_run_complete_and_flagged():
 def test_verdict_position_without_any_rubric_label_is_flagged_not_scored():
     reply = (TokenLogprobs(token="Score"), TokenLogprobs(token=":"), position(" n/a", {" n/a": 1.0}))
 
-    assert calibration_fields(reply, "scale_1_5") == {
+    assert weighted_score_fields(reply, "scale_1_5") == {
         "continuous_score": None,
         "logprobs_unavailable": True,
     }
@@ -146,7 +147,7 @@ def test_non_finite_candidate_logprobs_are_dropped_instead_of_exponentiated():
 
 def test_a_candidate_logprob_above_zero_is_dropped_instead_of_exponentiated():
     # exp() of a large positive value overflows, so a logprob that is not a
-    # log-probability leaves the row uncalibrated instead of aborting the batch.
+    # log-probability leaves the row unweighted instead of aborting the batch.
     reply = (
         TokenLogprobs(token="Score"),
         TokenLogprobs(token=":"),
@@ -183,9 +184,9 @@ def test_overflowing_provider_logprobs_do_not_abort_the_batch():
     assert "error" not in results.columns
 
 
-def test_out_of_scale_verdict_is_not_calibrated_from_a_digit_in_the_reasoning():
-    # "Score: 8" clamps to a discrete 5, and the "3" written later is prose: calibrating
-    # it would publish a continuous score for a token that is not the verdict.
+def test_out_of_scale_verdict_is_not_weighed_from_a_digit_in_the_reasoning():
+    # "Score: 8" clamps to a discrete 5, and the "3" written later is prose: weighing it
+    # would publish a continuous score for a token that is not the verdict.
     tokens = (
         TokenLogprobs(token="Score"),
         TokenLogprobs(token=":"),
@@ -202,7 +203,7 @@ def test_out_of_scale_verdict_is_not_calibrated_from_a_digit_in_the_reasoning():
     assert result["logprobs_unavailable"] is True
 
 
-def test_verdict_emphasis_written_around_the_label_is_still_calibrated():
+def test_verdict_emphasis_written_around_the_label_is_still_weighed():
     # "Score: **4**" writes the verdict with markdown emphasis; the emphasis tokens are
     # not the decision and the label they wrap still carries it.
     tokens = (
@@ -226,7 +227,7 @@ def test_a_position_whose_candidates_are_all_non_finite_leaves_the_row_flagged()
         TokenLogprobs(token=" 4", top_logprobs=(("4", float("inf")),)),
     )
 
-    assert calibration_fields(reply, "scale_1_5") == {
+    assert weighted_score_fields(reply, "scale_1_5") == {
         "continuous_score": None,
         "logprobs_unavailable": True,
     }
@@ -262,7 +263,7 @@ def test_non_finite_provider_logprobs_do_not_abort_the_batch():
 
 def test_reply_without_a_parsed_verdict_is_not_given_a_continuous_score():
     # The parser reads no score from this reply, so the digit in the critique is prose and
-    # must not be published as a calibrated verdict.
+    # must not be published as a weighted verdict.
     reply = "Reasoning: The response addresses 4 requirements.\nRating = 4"
     tokens = (
         TokenLogprobs(token="Reasoning: The response addresses "),
@@ -281,12 +282,12 @@ def test_reply_without_a_parsed_verdict_is_not_given_a_continuous_score():
 def test_rows_without_a_continuous_score_are_counted_from_the_scored_rows():
     source = JUDGE_PAGE.read_text(encoding="utf-8")
 
-    # A row that failed before calibration ran carries neither column, so the summary
+    # A row that failed before the weighting ran carries neither column, so the summary
     # counts what is missing rather than reading a flag that was never written.
-    assert "uncalibrated = len(results) - len(continuous)" in source
+    assert "unweighted = len(results) - len(continuous)" in source
 
 
-def test_a_failed_row_carries_no_calibration_columns():
+def test_a_failed_row_carries_no_probability_weighted_columns():
     evaluator = make_evaluator("Score: 4\nReasoning: Fine", scale_reply({"4": 1.0}))
     evaluator.client = SimpleNamespace(
         complete_with_usage=lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("rate limit"))
@@ -308,18 +309,18 @@ def test_pass_rate_over_discrete_verdicts_is_unchanged_by_the_mode():
         position("Pass", {"Pass": 0.8, "Fail": 0.2}),
         TokenLogprobs(token='"}'),
     )
-    plain = make_evaluator(reply, tokens, decision_mode="binary", calibrated=False)
-    calibrated = make_evaluator(reply, tokens, decision_mode="binary", calibrated=True)
+    plain = make_evaluator(reply, tokens, decision_mode="binary", weighted=False)
+    weighted = make_evaluator(reply, tokens, decision_mode="binary", weighted=True)
 
     plain_results = plain.evaluate_batch(["a", "b"])
-    calibrated_results = calibrated.evaluate_batch(["a", "b"])
+    weighted_results = weighted.evaluate_batch(["a", "b"])
 
     assert (plain_results["verdict"] == "Pass").mean() == 1.0
-    assert (calibrated_results["verdict"] == "Pass").mean() == 1.0
-    assert plain_results["score"].mean() == calibrated_results["score"].mean() == 1.0
+    assert (weighted_results["verdict"] == "Pass").mean() == 1.0
+    assert plain_results["score"].mean() == weighted_results["score"].mean() == 1.0
     assert "continuous_score" not in plain_results.columns
-    # A binary expectation is the calibrated probability of passing, on the verdict's scale.
-    assert calibrated_results["continuous_score"].tolist() == [pytest.approx(0.8)] * 2
+    # A binary expectation is the probability the model put on "Pass", on the verdict's scale.
+    assert weighted_results["continuous_score"].tolist() == [pytest.approx(0.8)] * 2
 
 
 def test_binary_verdict_is_read_after_the_critique_not_from_a_word_inside_it():
@@ -341,7 +342,7 @@ def test_binary_verdict_is_read_after_the_critique_not_from_a_word_inside_it():
 
 def test_anchor_and_verdict_in_one_token_is_flagged_not_read_from_the_critique():
     # A provider may write the anchor and the verdict as a single token. Its candidates
-    # weigh that whole string rather than the rubric labels, so the row is uncalibrated;
+    # weigh that whole string rather than the rubric labels, so the row is unweighted;
     # the "pass" written earlier in the critique is prose and must not be weighed instead.
     tokens = (
         TokenLogprobs(token='{"critique": "The refund step would '),
@@ -351,7 +352,7 @@ def test_anchor_and_verdict_in_one_token_is_flagged_not_read_from_the_critique()
     )
 
     assert label_probabilities(tokens, "binary") == {}
-    assert calibration_fields(tokens, "binary") == {
+    assert weighted_score_fields(tokens, "binary") == {
         "continuous_score": None,
         "logprobs_unavailable": True,
     }
@@ -393,32 +394,32 @@ def test_tied_discrete_verdicts_are_separated_and_ranked_by_the_continuous_score
     ]
 
 
-def test_calibrated_run_requests_logprobs_only_when_enabled():
-    calibrated = make_evaluator("Score: 4\nReasoning: Fine", scale_reply({"4": 1.0}))
-    plain = make_evaluator("Score: 4\nReasoning: Fine", scale_reply({"4": 1.0}), calibrated=False)
+def test_weighted_run_requests_logprobs_only_when_enabled():
+    weighted = make_evaluator("Score: 4\nReasoning: Fine", scale_reply({"4": 1.0}))
+    plain = make_evaluator("Score: 4\nReasoning: Fine", scale_reply({"4": 1.0}), weighted=False)
 
-    calibrated.evaluate_single("Answer")
+    weighted.evaluate_single("Answer")
     plain.evaluate_single("Answer")
 
-    assert calibrated.client.calls[0][1]["top_logprobs"] == 10
+    assert weighted.client.calls[0][1]["top_logprobs"] == 10
     assert plain.client.calls[0][1]["top_logprobs"] is None
 
 
-def test_calibrated_verdicts_are_not_reused_across_the_two_modes():
+def test_weighted_verdicts_are_not_reused_across_the_two_modes():
     cache = {}
-    plain = make_evaluator("Score: 4\nReasoning: Fine", None, calibrated=False)
+    plain = make_evaluator("Score: 4\nReasoning: Fine", None, weighted=False)
     plain.result_cache = cache
     plain.evaluate_single("Answer")
 
-    calibrated = make_evaluator("Score: 4\nReasoning: Fine", scale_reply({"4": 0.8, "5": 0.2}))
-    calibrated.result_cache = cache
-    result = calibrated.evaluate_single("Answer")
+    weighted = make_evaluator("Score: 4\nReasoning: Fine", scale_reply({"4": 0.8, "5": 0.2}))
+    weighted.result_cache = cache
+    result = weighted.evaluate_single("Answer")
 
     assert "reused" not in result
     assert result["continuous_score"] == pytest.approx(4.2)
 
 
-def test_rubric_mode_rejects_calibration_because_it_has_no_verdict_token():
+def test_rubric_mode_rejects_probability_weighting_because_it_has_no_verdict_token():
     with pytest.raises(ValueError, match="binary and scale_1_5"):
         LLMJudgeEvaluator(
             provider="openai",
@@ -428,7 +429,7 @@ def test_rubric_mode_rejects_calibration_because_it_has_no_verdict_token():
                 "rubric_id": "refund-reply",
                 "criteria": [{"id": "states_window", "text": "States the window.", "weight": 1}],
             },
-            calibrated_scores=True,
+            probability_weighted_scores=True,
         )
 
 
@@ -472,8 +473,27 @@ def test_judge_page_offers_the_mode_and_shows_the_continuous_score():
     source = JUDGE_PAGE.read_text(encoding="utf-8")
 
     compile(source, str(JUDGE_PAGE), "exec")
-    assert "calibrated_scores=calibrated_scores" in source
+    assert "probability_weighted_scores=probability_weighted_scores" in source
     assert '"continuous_score"' in source
+
+
+def test_the_weighted_score_is_never_described_as_a_calibrated_probability():
+    # "Calibration" in this repo means an evaluator measured against trusted human labels
+    # (components/eval_workflow/validation.py). These weights are the model's own token
+    # probabilities, never compared to an outcome, so neither the guide nor the module may
+    # promise them as calibrated.
+    section = WORKFLOW_DOC.read_text(encoding="utf-8").partition(
+        "## Weigh a verdict by its token probabilities"
+    )[2].partition("\n## ")[0]
+    module = (
+        Path(__file__).resolve().parents[1] / "components" / "evaluators" / "calibration.py"
+    ).read_text(encoding="utf-8")
+
+    assert section, "the workflow guide must keep the probability-weighted score section"
+    assert "calibrated probability" not in section
+    assert "calibrated probability" not in module
+    assert "not one calibrated against observed outcomes" in section
+    assert "held-out human labels" in section
 
 
 def test_completion_without_requested_logprobs_reports_none():
