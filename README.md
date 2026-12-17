@@ -57,13 +57,13 @@ vectory discover traces.jsonl \
 When several annotators review the same records, check that they share one standard before their labels become ground truth:
 
 ```bash
-vectory agreement data/agreement/example_annotations.jsonl \
+vectory agreement annotations.jsonl \
   --annotator-columns reviewer_a reviewer_b reviewer_c \
   --out agreement-report.json \
   --disagreements-out disagreements.jsonl
 ```
 
-Each record carries one label column per annotator. The report gives percent agreement, Cohen's kappa for two annotators or Fleiss' kappa for three or more, the Landis-Koch band the value falls in, and every record the annotators labeled differently. A kappa below 0.6 recommends revising the rubric and re-annotating instead of building a judge on labels the reviewers do not agree on.
+Each record carries one label column per annotator. The report gives percent agreement, Cohen's kappa for two annotators or Fleiss' kappa for three or more, the Landis-Koch band the value falls in, and every record the annotators labeled differently. A kappa below 0.6 recommends revising the rubric and re-annotating instead of building a judge on labels the reviewers do not agree on. A source checkout can run the same command on the bundled `data/agreement/example_annotations.jsonl`.
 
 After expert review and taxonomy acceptance, promote and validate a focused evaluator:
 

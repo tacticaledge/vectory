@@ -53,8 +53,8 @@ from components.intervals import format_interval
 
 from . import __version__, trace_check
 
-# The column `vectory agreement` names disagreeing records by when the annotations carry
-# it and no other column was requested.
+# The column `vectory agreement` names disagreeing records by, used when the annotations
+# carry it and no other column was requested.
 AGREEMENT_ID_COLUMN = "id"
 
 
