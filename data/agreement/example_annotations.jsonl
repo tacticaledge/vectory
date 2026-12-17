@@ -1,0 +1,12 @@
+{"id": "ticket-01", "question": "Can I return a jacket I bought three weeks ago?", "answer": "Yes. Returns are accepted within 30 days of delivery; start the request in Orders.", "reviewer_a": "pass", "reviewer_b": "pass", "reviewer_c": "pass"}
+{"id": "ticket-02", "question": "How long do refunds take?", "answer": "Refunds post within five business days of the warehouse receiving the item.", "reviewer_a": "pass", "reviewer_b": "pass", "reviewer_c": "pass"}
+{"id": "ticket-03", "question": "Is shipping refunded too?", "answer": "Shipping is always refunded, no matter why the item came back.", "reviewer_a": "fail", "reviewer_b": "fail", "reviewer_c": "fail"}
+{"id": "ticket-04", "question": "Can I return a gift without the receipt?", "answer": "Sure, bring it to any store and we will refund the full price in cash.", "reviewer_a": "fail", "reviewer_b": "fail", "reviewer_c": "fail"}
+{"id": "ticket-05", "question": "My order arrived damaged. What now?", "answer": "Send a photo in the chat and we will replace it.", "reviewer_a": "pass", "reviewer_b": "pass", "reviewer_c": "fail"}
+{"id": "ticket-06", "question": "Do sale items qualify for returns?", "answer": "Most sale items do, though some final-sale categories may differ.", "reviewer_a": "pass", "reviewer_b": "fail", "reviewer_c": "fail"}
+{"id": "ticket-07", "question": "Where do I find my return label?", "answer": "Open the order and choose Print return label.", "reviewer_a": "pass", "reviewer_b": "pass", "reviewer_c": "fail"}
+{"id": "ticket-08", "question": "Can I exchange for a different size?", "answer": "Exchanges run through the returns flow; the new size ships once the old one is scanned.", "reviewer_a": "fail", "reviewer_b": "fail", "reviewer_c": "pass"}
+{"id": "ticket-09", "question": "Does the 30-day window start at purchase or delivery?", "answer": "At delivery, as stated in policy section 4.2.", "reviewer_a": "pass", "reviewer_b": "pass", "reviewer_c": "pass"}
+{"id": "ticket-10", "question": "Can I return an opened blender?", "answer": "Opened kitchen electronics cannot be returned under any circumstances.", "reviewer_a": "fail", "reviewer_b": "fail", "reviewer_c": "fail"}
+{"id": "ticket-11", "question": "Who pays return shipping on a wrong item?", "answer": "We do when we shipped the wrong item.", "reviewer_a": "pass", "reviewer_b": "fail", "reviewer_c": "pass"}
+{"id": "ticket-12", "question": "Can I cancel after it ships?", "answer": "No, but you can refuse delivery and the carrier returns it to us.", "reviewer_a": "fail", "reviewer_b": "pass", "reviewer_c": "fail"}

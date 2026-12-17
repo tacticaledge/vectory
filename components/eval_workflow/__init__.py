@@ -1,5 +1,18 @@
 """Reusable primitives for Vectory's human-in-the-loop evaluation workflow."""
 
+from .agreement import (
+    KAPPA_NAMES,
+    LANDIS_KOCH_BANDS,
+    RUBRIC_REVISION_KAPPA,
+    cohens_kappa,
+    fleiss_kappa,
+    interpret_kappa,
+    normalize_annotation_label,
+    percent_agreement,
+    recommends_rubric_revision,
+    summarize_agreement,
+    unanimous_rate,
+)
 from .discovery import (
     dataframe_to_records,
     find_related_records,
@@ -19,6 +32,7 @@ from .promotion import (
     validate_evaluator_definition,
 )
 from .schemas import (
+    AgreementReport,
     ClusteredIntervals,
     EvaluatorDefinition,
     JudgeValidationReport,
@@ -51,6 +65,10 @@ from .workspace import (
 __all__ = [
     "DEFAULT_MINIMUM_CHARACTERS",
     "HELD_OUT_SPLITS",
+    "KAPPA_NAMES",
+    "LANDIS_KOCH_BANDS",
+    "RUBRIC_REVISION_KAPPA",
+    "AgreementReport",
     "ClusteredIntervals",
     "EvaluatorDefinition",
     "JudgeValidationReport",
@@ -61,6 +79,7 @@ __all__ = [
     "bootstrap_metric_intervals",
     "build_evaluator_definition",
     "build_review_bundle",
+    "cohens_kappa",
     "corrected_success_rate",
     "dataframe_to_records",
     "describe_leakage",
@@ -68,20 +87,27 @@ __all__ = [
     "dump_evaluator_definition",
     "estimate_success_rate",
     "find_related_records",
+    "fleiss_kappa",
     "initialize_review_workspace",
+    "interpret_kappa",
     "load_review_workspace",
+    "normalize_annotation_label",
     "normalize_binary_label",
     "normalize_leakage_text",
     "normalize_trace_segments",
     "parse_evaluator_definition",
+    "percent_agreement",
+    "recommends_rubric_revision",
     "save_evaluator_definition",
     "save_json_artifact",
     "save_jsonl_records",
     "save_review_bundle",
     "select_diverse_samples",
     "split_labeled_records",
+    "summarize_agreement",
     "summarize_coverage",
     "train_split_expert_examples",
+    "unanimous_rate",
     "validate_evaluator_definition",
     "validate_evaluator_labels",
 ]

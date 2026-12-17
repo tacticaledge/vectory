@@ -6,7 +6,7 @@ Vectory connects failure discovery, domain-expert review, evaluator development,
 
 1. Name the principal domain expert whose judgment defines acceptable behavior.
 2. Collect real outputs or traces. Include product dimensions such as feature, scenario, or persona when they matter.
-3. Create a diverse discovery sample and review it with binary Pass/Fail verdicts plus detailed critiques.
+3. Create a diverse discovery sample and review it with binary Pass/Fail verdicts plus detailed critiques. When several annotators review the same records, measure their agreement and revise the rubric until they apply one standard.
 4. Group failed examples into a human-accepted failure taxonomy and find related traces for confirmation.
 5. Fix obvious or pervasive product errors and repeat review before automating the judgment.
 6. Promote a remaining failure mode into a focused binary evaluator seeded with expert Pass and Fail critiques from the train split only.
@@ -58,6 +58,44 @@ The workspace contains:
 | `evaluators/*.json` | Promoted evaluator definitions and validation history |
 
 The app can export the same information as one self-contained `vectory_review_bundle.json`.
+
+## Check inter-annotator agreement
+
+One reviewer's labels can only be as consistent as the rubric behind them. When several annotators label the same records, measure whether they are applying one standard before those labels become ground truth for a judge:
+
+```bash
+vectory agreement annotations.jsonl \
+  --annotator-columns reviewer_a reviewer_b reviewer_c \
+  --id-column id \
+  --out agreement-report.json \
+  --disagreements-out disagreements.jsonl
+```
+
+The input is JSON, JSONL, or CSV with one label column per annotator; labels may be any categories, such as `pass`/`fail` or a 1-5 rating, and are compared after trimming whitespace and casefolding. The report contains:
+
+- `percent_agreement`, the mean proportion of annotator pairs that chose the same label, and `unanimous_rate`, the fraction of records all annotators agreed on;
+- `kappa`, which is [Cohen's kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa) for exactly two annotators and [Fleiss' kappa](https://en.wikipedia.org/wiki/Fleiss%27_kappa) for three or more, with the Landis-Koch band it falls in;
+- `pairwise`, Cohen's kappa for each pair when three or more annotators are present, so disagreement concentrated on one reviewer stays visible behind the pooled statistic;
+- `disagreements`, every record the annotators labeled differently, with each annotator's label, the majority label and its count when there is a majority (both are `null` when the labels tie), and the record index and `id`.
+
+`--disagreements-out` writes those same disagreements as JSONL, each line carrying the annotated record itself under `record`, so the rubric discussion can read the question, answer, and critique behind the labels without rejoining indexes against the source dataset. It must name a file of its own: one path for both exports would leave only the disagreements, so naming the same file as `--out` fails before either artifact is written. Neither export may name the annotations dataset either, so an export cannot replace the human labels it was derived from.
+
+Raw percent agreement rewards annotators who share a habit: two reviewers who pass almost everything agree most of the time without applying any rubric. Kappa corrects for that chance agreement, `(observed - expected) / (1 - expected)`, and is read with the Landis and Koch (1977) bands:
+
+| Kappa | Interpretation |
+| --- | --- |
+| below 0.00 | poor |
+| 0.00-0.20 | slight |
+| 0.21-0.40 | fair |
+| 0.41-0.60 | moderate |
+| 0.61-0.80 | substantial |
+| 0.81-1.00 | almost perfect |
+
+A kappa below `--min-kappa` (default 0.6) sets `rubric_revision_recommended` and the report recommends revising the rubric with the annotators, starting from the listed disagreements, then re-annotating. Treat a low kappa as a rubric problem rather than an annotator problem: the disagreeing records usually name the cases the rubric never decided.
+
+Both kappas are defined for a fixed number of ratings per record, so a record missing any annotator's label is counted in `incomplete_records` and left out of every statistic instead of being scored against the annotators who did answer. A column no record carries is a naming mistake and fails the command, for `--id-column` as much as for `--annotator-columns`; `--id-column` falls back to `id` only when the records carry it, and annotations without it report `"id_column": null` and name each disagreement by index alone. When every annotation used a single label, expected agreement is 1 and kappa is 0/0: the report records it as `undefined`, still recommends a revision, and asks for records the rubric should separate, because unanimity on one label is no evidence of a shared standard.
+
+Agreement says whether annotators apply the same standard, not whether the standard is right. High agreement on a rubric that misses the product's real failures is still the wrong ground truth, and the report carries no timestamp, so two runs over the same annotations are byte-identical.
 
 ## Promote a failure mode
 
