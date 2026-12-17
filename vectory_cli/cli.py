@@ -573,7 +573,13 @@ def run_agreement(args: argparse.Namespace) -> int:
     if args.disagreements_out:
         _write_jsonl(
             args.disagreements_out,
-            [record.model_dump(mode="json") for record in report.disagreements],
+            [
+                # The annotated record travels with its labels under a key of its own, so
+                # the rubric discussion can read the question, answer, and critique from
+                # this file instead of rejoining indexes against the source dataset.
+                {**disagreement.model_dump(mode="json"), "record": records[disagreement.index]}
+                for disagreement in report.disagreements
+            ],
         )
         print(f"Wrote disagreeing records: {args.disagreements_out}")
     print(f"Annotators: {len(report.annotator_columns)} ({', '.join(report.annotator_columns)})")
@@ -1240,7 +1246,10 @@ def build_parser() -> argparse.ArgumentParser:
     agreement_parser.add_argument(
         "--disagreements-out",
         type=Path,
-        help="Optional JSONL path for the records the annotators labeled differently.",
+        help=(
+            "Optional JSONL path for the records the annotators labeled differently, "
+            "each with its labels and the annotated record under 'record'."
+        ),
     )
     agreement_parser.set_defaults(func=run_agreement)
 

@@ -78,6 +78,8 @@ The input is JSON, JSONL, or CSV with one label column per annotator; labels may
 - `pairwise`, Cohen's kappa for each pair when three or more annotators are present, so disagreement concentrated on one reviewer stays visible behind the pooled statistic;
 - `disagreements`, every record the annotators labeled differently, with each annotator's label, the majority label when there is one, and the record index and `id`.
 
+`--disagreements-out` writes those same disagreements as JSONL, each line carrying the annotated record itself under `record`, so the rubric discussion can read the question, answer, and critique behind the labels without rejoining indexes against the source dataset.
+
 Raw percent agreement rewards annotators who share a habit: two reviewers who pass almost everything agree most of the time without applying any rubric. Kappa corrects for that chance agreement, `(observed - expected) / (1 - expected)`, and is read with the Landis and Koch (1977) bands:
 
 | Kappa | Interpretation |

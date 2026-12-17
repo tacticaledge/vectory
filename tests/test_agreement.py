@@ -349,6 +349,44 @@ class TestAgreementCommand:
         assert "Disagreements: 2 record(s)" in output
         assert "Recommendation:" in output
 
+    def test_the_disagreement_export_carries_the_annotated_record(self, tmp_path):
+        annotations = tmp_path / "annotations.jsonl"
+        write_jsonl(
+            annotations,
+            [
+                {"id": "a", "question": "Agreed?", "answer": "Yes.", "r1": "pass", "r2": "pass"},
+                # An unscored record still occupies a row, so the export has to index past it.
+                {"id": "b", "question": "Unrated?", "answer": "Maybe.", "r1": "pass"},
+                {"id": "c", "question": "Split?", "answer": "Maybe.", "r1": "pass", "r2": "fail"},
+            ],
+        )
+        disagreements_path = tmp_path / "disagreements.jsonl"
+
+        assert (
+            main(
+                [
+                    "agreement",
+                    str(annotations),
+                    "--annotator-columns",
+                    "r1",
+                    "r2",
+                    "--disagreements-out",
+                    str(disagreements_path),
+                ]
+            )
+            == 0
+        )
+
+        disagreements = [
+            json.loads(line) for line in disagreements_path.read_text(encoding="utf-8").splitlines()
+        ]
+        assert len(disagreements) == 1
+        # The rubric discussion needs the text behind the labels, not just the index.
+        assert disagreements[0]["labels"] == {"r1": "pass", "r2": "fail"}
+        assert disagreements[0]["id"] == "c"
+        assert disagreements[0]["record"]["question"] == "Split?"
+        assert disagreements[0]["record"]["answer"] == "Maybe."
+
     def test_two_annotators_print_cohens_kappa(self, tmp_path, capsys):
         annotations = tmp_path / "annotations.jsonl"
         write_jsonl(
