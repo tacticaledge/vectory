@@ -92,6 +92,11 @@ class TestCohensKappa:
         # no evidence of a shared standard and must not be reported as perfect.
         assert cohens_kappa(["pass", "pass"], ["pass", "pass"]) is None
 
+    def test_opposing_constant_annotators_score_zero_rather_than_undefined(self):
+        # Two labels are in play, so expected agreement is 0 rather than 1: the pair is
+        # scored at chance instead of being reported as a single-label table.
+        assert cohens_kappa(["pass"] * 5, ["fail"] * 5) == pytest.approx(0.0)
+
     def test_unequal_label_counts_are_refused(self):
         with pytest.raises(ValueError, match="same items"):
             cohens_kappa(["pass", "fail"], ["pass"])
@@ -276,6 +281,19 @@ class TestSummarizeAgreement:
         assert report["kappa"]["value"] is None
         assert report["rubric_revision_recommended"] is True
         assert "undefined" in report["recommendation"]
+
+    def test_opposing_constant_annotators_are_not_diagnosed_as_one_label(self):
+        # Each annotator is constant but on a different label, so the table is not the
+        # single-label one that leaves kappa undefined: it is scored, and at chance.
+        records = [{"r1": "pass", "r2": "fail"} for _ in range(4)]
+
+        report = summarize_agreement(records, ["r1", "r2"])
+
+        assert report["labels"] == ["fail", "pass"]
+        assert report["kappa"]["value"] == pytest.approx(0.0)
+        assert report["rubric_revision_recommended"] is True
+        assert "undefined" not in report["recommendation"]
+        assert "single label" not in report["recommendation"]
 
     def test_a_column_no_record_carries_is_refused(self):
         with pytest.raises(ValueError, match="Missing annotator label columns: r3"):
