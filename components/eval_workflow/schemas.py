@@ -147,7 +147,15 @@ class AnnotatorDisagreement(StrictModel):
     labels: dict[str, str]
     distinct_labels: int = Field(ge=2)
     majority_label: str | None = None
-    majority_count: int = Field(ge=1)
+    majority_count: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def majority_count_accompanies_a_majority(self) -> AnnotatorDisagreement:
+        if (self.majority_label is None) != (self.majority_count is None):
+            raise ValueError(
+                "majority_count must be set exactly when majority_label names a majority"
+            )
+        return self
 
 
 class KappaStatistic(StrictModel):

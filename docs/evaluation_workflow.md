@@ -76,7 +76,7 @@ The input is JSON, JSONL, or CSV with one label column per annotator; labels may
 - `percent_agreement`, the mean proportion of annotator pairs that chose the same label, and `unanimous_rate`, the fraction of records all annotators agreed on;
 - `kappa`, which is [Cohen's kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa) for exactly two annotators and [Fleiss' kappa](https://en.wikipedia.org/wiki/Fleiss%27_kappa) for three or more, with the Landis-Koch band it falls in;
 - `pairwise`, Cohen's kappa for each pair when three or more annotators are present, so disagreement concentrated on one reviewer stays visible behind the pooled statistic;
-- `disagreements`, every record the annotators labeled differently, with each annotator's label, the majority label when there is one, and the record index and `id`.
+- `disagreements`, every record the annotators labeled differently, with each annotator's label, the majority label and its count when there is a majority (both are `null` when the labels tie), and the record index and `id`.
 
 `--disagreements-out` writes those same disagreements as JSONL, each line carrying the annotated record itself under `record`, so the rubric discussion can read the question, answer, and critique behind the labels without rejoining indexes against the source dataset. It must name a file of its own: one path for both exports would leave only the disagreements, so naming the same file as `--out` fails before either artifact is written. Neither export may name the annotations dataset either, so an export cannot replace the human labels it was derived from.
 

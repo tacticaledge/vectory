@@ -269,7 +269,8 @@ def summarize_agreement(
         if len(set(labels)) == 1:
             continue
         ranked = Counter(labels).most_common()
-        # A tie has no majority label; naming one would invent a consensus.
+        # A tie has no majority label; naming one would invent a consensus. Its count is
+        # withheld too, because the size of a tied plurality is not a majority's size.
         majority = ranked[0][0] if len(ranked) == 1 or ranked[0][1] > ranked[1][1] else None
         disagreements.append(
             {
@@ -278,7 +279,7 @@ def summarize_agreement(
                 "labels": dict(zip(columns, labels)),
                 "distinct_labels": len(set(labels)),
                 "majority_label": majority,
-                "majority_count": ranked[0][1],
+                "majority_count": None if majority is None else ranked[0][1],
             }
         )
 

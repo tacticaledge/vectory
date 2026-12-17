@@ -14,6 +14,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
+from pydantic import ValidationError
 
 from components.eval_workflow.agreement import (
     cohens_kappa,
@@ -24,6 +25,7 @@ from components.eval_workflow.agreement import (
     summarize_agreement,
     unanimous_rate,
 )
+from components.eval_workflow.schemas import AnnotatorDisagreement
 from vectory_cli.cli import main
 
 EXAMPLE_ANNOTATIONS = (
@@ -208,9 +210,26 @@ class TestSummarizeAgreement:
         assert report["percent_agreement"] == pytest.approx(0.5)
         assert [item["id"] for item in report["disagreements"]] == ["b", "d"]
         assert report["disagreements"][0]["labels"] == {"rater_a": "pass", "rater_b": "fail"}
-        # Two annotators on two labels can never form a majority.
+        # Two annotators on two labels can never form a majority, so neither the label
+        # nor a count of it is reported.
         assert report["disagreements"][0]["majority_label"] is None
+        assert report["disagreements"][0]["majority_count"] is None
         assert report["pairwise"] == []
+
+    def test_a_tied_plurality_reports_no_majority_label_and_no_count(self):
+        records = [
+            {"id": "a", "r1": "pass", "r2": "pass", "r3": "fail", "r4": "fail"},
+            {"id": "b", "r1": "pass", "r2": "pass", "r3": "pass", "r4": "fail"},
+        ]
+
+        report = summarize_agreement(records, ["r1", "r2", "r3", "r4"], id_column="id")
+
+        tied, plurality = report["disagreements"]
+        # Two labels at two votes each: the first one counted is not a majority.
+        assert tied["id"] == "a"
+        assert tied["majority_label"] is None
+        assert tied["majority_count"] is None
+        assert (plurality["majority_label"], plurality["majority_count"]) == ("pass", 3)
 
     def test_three_annotators_report_fleiss_kappa_and_every_pair(self):
         records = [
@@ -332,6 +351,33 @@ class TestSummarizeAgreement:
         second = summarize_agreement(records, ["r1", "r2"])
 
         assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+
+
+class TestDisagreementContract:
+    """Tests for the typed disagreement rows the exports publish."""
+
+    def test_a_count_without_a_majority_label_is_refused(self):
+        with pytest.raises(ValidationError):
+            AnnotatorDisagreement.model_validate(
+                {
+                    "index": 0,
+                    "labels": {"r1": "pass", "r2": "fail"},
+                    "distinct_labels": 2,
+                    "majority_label": None,
+                    "majority_count": 1,
+                }
+            )
+
+    def test_a_majority_label_without_its_count_is_refused(self):
+        with pytest.raises(ValidationError):
+            AnnotatorDisagreement.model_validate(
+                {
+                    "index": 0,
+                    "labels": {"r1": "pass", "r2": "pass", "r3": "fail"},
+                    "distinct_labels": 2,
+                    "majority_label": "pass",
+                }
+            )
 
 
 class TestAgreementCommand:
