@@ -281,6 +281,22 @@ class TestSummarizeAgreement:
         with pytest.raises(ValueError, match="Missing annotator label columns: r3"):
             summarize_agreement([{"r1": "pass", "r2": "pass"}], ["r1", "r3"])
 
+    def test_an_id_column_no_record_carries_is_refused(self):
+        # Scoring it would declare that column while naming every disagreement null.
+        records = [{"ticket": "t1", "r1": "pass", "r2": "fail"}]
+        with pytest.raises(ValueError, match="Missing ID column: id"):
+            summarize_agreement(records, ["r1", "r2"], id_column="id")
+
+    def test_records_identified_only_on_some_rows_keep_the_id_column(self):
+        records = [
+            {"id": "a", "r1": "pass", "r2": "fail"},
+            {"r1": "pass", "r2": "fail"},
+        ]
+
+        report = summarize_agreement(records, ["r1", "r2"], id_column="id")
+
+        assert [item["id"] for item in report["disagreements"]] == ["a", None]
+
     def test_one_annotator_cannot_be_measured_against_itself(self):
         with pytest.raises(ValueError, match="at least two annotator"):
             summarize_agreement([{"r1": "pass"}], ["r1"])
@@ -413,6 +429,64 @@ class TestAgreementCommand:
 
         assert error.value.code == 2
         assert "reviewer_2" in capsys.readouterr().err
+
+    def test_annotations_without_an_id_column_declare_none(self, tmp_path, capsys):
+        annotations = tmp_path / "annotations.jsonl"
+        write_jsonl(
+            annotations,
+            [
+                {"ticket": "t1", "r1": "pass", "r2": "fail"},
+                {"ticket": "t2", "r1": "fail", "r2": "fail"},
+            ],
+        )
+        report_path = tmp_path / "agreement.json"
+
+        assert (
+            main(
+                [
+                    "agreement",
+                    str(annotations),
+                    "--annotator-columns",
+                    "r1",
+                    "r2",
+                    "--out",
+                    str(report_path),
+                ]
+            )
+            == 0
+        )
+
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        # The default column is absent, so the report says the records are unidentified
+        # instead of claiming an 'id' column behind a disagreement named null.
+        assert report["id_column"] is None
+        assert [item["id"] for item in report["disagreements"]] == [None]
+
+    def test_a_mistyped_id_column_fails_instead_of_naming_records_null(self, tmp_path, capsys):
+        annotations = tmp_path / "annotations.jsonl"
+        write_jsonl(
+            annotations,
+            [
+                {"ticket": "t1", "r1": "pass", "r2": "fail"},
+                {"ticket": "t2", "r1": "fail", "r2": "fail"},
+            ],
+        )
+
+        with pytest.raises(SystemExit) as error:
+            main(
+                [
+                    "agreement",
+                    str(annotations),
+                    "--annotator-columns",
+                    "r1",
+                    "r2",
+                    "--id-column",
+                    "tickets",
+                ]
+            )
+
+        assert error.value.code == 2
+        assert "Missing ID column: tickets" in capsys.readouterr().err
 
     def test_scores_the_bundled_example_annotations(self, tmp_path, capsys):
         report_path = tmp_path / "agreement.json"

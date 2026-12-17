@@ -239,6 +239,10 @@ def summarize_agreement(
     if not rows:
         raise ValueError("At least one annotated record is required")
     columns = _annotator_columns(rows, annotator_columns)
+    if id_column is not None and not any(id_column in record for record in rows):
+        # A column no record carries names nothing, so accepting it would declare that
+        # column in the report while every disagreement was identified only by its index.
+        raise ValueError(f"Missing ID column: {id_column}")
 
     scored: list[tuple[int, Any, list[str]]] = []
     for index, record in enumerate(rows):

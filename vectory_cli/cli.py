@@ -53,6 +53,10 @@ from components.intervals import format_interval
 
 from . import __version__, trace_check
 
+# The column `vectory agreement` names disagreeing records by when the annotations carry
+# it and no other column was requested.
+AGREEMENT_ID_COLUMN = "id"
+
 
 def _source_app_dir() -> Path | None:
     root = Path(__file__).resolve().parents[1]
@@ -557,12 +561,27 @@ def _kappa_text(value: float | None) -> str:
     return f"{value:.3f}" if value is not None else "undefined"
 
 
+def _agreement_id_column(records: list[dict], requested: str | None) -> str | None:
+    """Resolve which column names each annotated record.
+
+    A column named on the command line is passed through, so a mistyped one fails instead
+    of filling the report with null identifiers. The fallback applies only when the
+    records actually carry it, so annotations without ids are reported as having no id
+    column rather than as identified by one that does not exist.
+    """
+    if requested is not None:
+        return requested
+    if any(AGREEMENT_ID_COLUMN in record for record in records):
+        return AGREEMENT_ID_COLUMN
+    return None
+
+
 def run_agreement(args: argparse.Namespace) -> int:
     records = _load_records(args.annotations)
     summary = summarize_agreement(
         records,
         args.annotator_columns,
-        id_column=args.id_column,
+        id_column=_agreement_id_column(records, args.id_column),
         minimum_kappa=args.min_kappa,
     )
     summary["dataset"] = str(args.annotations)
@@ -1230,8 +1249,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     agreement_parser.add_argument(
         "--id-column",
-        default="id",
-        help="Optional column naming each annotated record. Default: id.",
+        help=(
+            "Column naming each annotated record; a column no record carries fails. "
+            f"Default: {AGREEMENT_ID_COLUMN}, when the records carry it."
+        ),
     )
     agreement_parser.add_argument(
         "--min-kappa",
