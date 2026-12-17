@@ -541,6 +541,37 @@ class TestAgreementCommand:
         # Neither artifact is written, so no half-finished export survives the failure.
         assert not shared.exists()
 
+    @pytest.mark.parametrize("flag", ["--out", "--disagreements-out"])
+    def test_an_export_onto_the_annotations_fails_instead_of_replacing_them(
+        self, tmp_path, capsys, flag
+    ):
+        annotations = tmp_path / "annotations.jsonl"
+        records = [
+            {"id": "a", "r1": "pass", "r2": "pass"},
+            {"id": "b", "r1": "pass", "r2": "fail"},
+        ]
+        write_jsonl(annotations, records)
+        original = annotations.read_text(encoding="utf-8")
+
+        with pytest.raises(SystemExit) as error:
+            main(
+                [
+                    "agreement",
+                    str(annotations),
+                    "--annotator-columns",
+                    "r1",
+                    "r2",
+                    # The source dataset by another spelling: the human labels would
+                    # otherwise be replaced by a derived artifact that cannot be annotated.
+                    flag,
+                    str(tmp_path / "." / "annotations.jsonl"),
+                ]
+            )
+
+        assert error.value.code == 2
+        assert "must not name the annotations dataset" in capsys.readouterr().err
+        assert annotations.read_text(encoding="utf-8") == original
+
     def test_scores_the_bundled_example_annotations(self, tmp_path, capsys):
         report_path = tmp_path / "agreement.json"
 

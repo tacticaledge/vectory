@@ -576,16 +576,31 @@ def _agreement_id_column(records: list[dict], requested: str | None) -> str | No
     return None
 
 
-def run_agreement(args: argparse.Namespace) -> int:
+def _reject_aliased_agreement_paths(args: argparse.Namespace) -> None:
+    """Refuse output paths that name the annotations or each other.
+
+    Both artifacts are written after the annotations are loaded, so an export aliasing
+    the source would replace the human labels with a derived file that cannot be
+    annotated again. The two artifacts also hold different content in different formats,
+    so one target for both would leave whichever was written last, destroying the other
+    while the command still reported writing it.
+    """
+    for flag, path in (("--out", args.out), ("--disagreements-out", args.disagreements_out)):
+        if path and path.resolve() == args.annotations.resolve():
+            raise ValueError(
+                f"{flag} must not name the annotations dataset; both resolve to "
+                f"{path.resolve()}"
+            )
     if args.out and args.disagreements_out:
-        # The two artifacts hold different content in different formats, so one target for
-        # both would leave whichever was written last, destroying the other while the
-        # command still reported writing it.
         if args.out.resolve() == args.disagreements_out.resolve():
             raise ValueError(
                 "--out and --disagreements-out must name different files; both resolve to "
                 f"{args.out.resolve()}"
             )
+
+
+def run_agreement(args: argparse.Namespace) -> int:
+    _reject_aliased_agreement_paths(args)
     records = _load_records(args.annotations)
     summary = summarize_agreement(
         records,
