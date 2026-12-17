@@ -488,6 +488,41 @@ class TestAgreementCommand:
         assert error.value.code == 2
         assert "Missing ID column: tickets" in capsys.readouterr().err
 
+    def test_one_path_for_both_exports_fails_instead_of_overwriting_the_report(
+        self, tmp_path, capsys
+    ):
+        annotations = tmp_path / "annotations.jsonl"
+        write_jsonl(
+            annotations,
+            [
+                {"id": "a", "r1": "pass", "r2": "pass"},
+                {"id": "b", "r1": "pass", "r2": "fail"},
+            ],
+        )
+        shared = tmp_path / "agreement.json"
+
+        with pytest.raises(SystemExit) as error:
+            main(
+                [
+                    "agreement",
+                    str(annotations),
+                    "--annotator-columns",
+                    "r1",
+                    "r2",
+                    "--out",
+                    str(shared),
+                    # The same target by another spelling: the report would otherwise be
+                    # replaced by the disagreements while the command reported writing it.
+                    "--disagreements-out",
+                    str(tmp_path / "." / "agreement.json"),
+                ]
+            )
+
+        assert error.value.code == 2
+        assert "must name different files" in capsys.readouterr().err
+        # Neither artifact is written, so no half-finished export survives the failure.
+        assert not shared.exists()
+
     def test_scores_the_bundled_example_annotations(self, tmp_path, capsys):
         report_path = tmp_path / "agreement.json"
 

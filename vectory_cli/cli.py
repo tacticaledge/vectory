@@ -577,6 +577,15 @@ def _agreement_id_column(records: list[dict], requested: str | None) -> str | No
 
 
 def run_agreement(args: argparse.Namespace) -> int:
+    if args.out and args.disagreements_out:
+        # The two artifacts hold different content in different formats, so one target for
+        # both would leave whichever was written last, destroying the other while the
+        # command still reported writing it.
+        if args.out.resolve() == args.disagreements_out.resolve():
+            raise ValueError(
+                "--out and --disagreements-out must name different files; both resolve to "
+                f"{args.out.resolve()}"
+            )
     records = _load_records(args.annotations)
     summary = summarize_agreement(
         records,
