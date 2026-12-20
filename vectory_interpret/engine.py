@@ -1,6 +1,5 @@
 """Single-position residual stream experiments. Never generate or dispatch actions."""
 import hashlib
-import os
 import sys
 import time
 from pathlib import Path
@@ -135,8 +134,6 @@ def peak_rss():
 
 def execute(folder, pairs, manifest, device, timeout, validate=False):
     verify(folder)
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    os.environ["TRANSFORMERS_OFFLINE"] = "1"
     import torch
     import transformers
     from transformers import Qwen2TokenizerFast, Qwen2ForCausalLM
