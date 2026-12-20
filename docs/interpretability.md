@@ -16,7 +16,7 @@ vectory interpret inspect report.json
 vectory interpret schema > report.schema.json
 ```
 
-For a project study replace the positional pairs file with `--manifest study.json`. The manifest binds the built-in recipe and layer set. Review the report before sharing it. Use a fresh output path. Never share your local pairs file or review workspace. The report contains model versions, opaque identifiers, fingerprints, token positions, numeric results and resource measurements. Treat those as sensitive. No upload occurs automatically.
+For a project study replace the positional pairs file with `--manifest study.json --expect-manifest FINGERPRINT`. Copy FINGERPRINT independently from the trusted project screen. The CLI checks file integrity against that value. Only the app can verify the study against its stored source rows. The manifest binds the built-in recipe and layer set. Review the report before sharing it. Use a fresh output path. Never share your local pairs file or review workspace. The report contains model versions, opaque identifiers, fingerprints, token positions, numeric results and resource measurements. Treat those as sensitive. No upload occurs automatically.
 
 For a visual review open Error Analysis → Trace Analysis on an ordered event dataset. Edit or download local contrasts, then load the JSON report. The Streamlit process receives the file you choose, so use a trusted installation. For another test, edit a local pair with one {state} change, one unrelated {color} field, an A/B decision and an explicit positive_label. Counterbalance A/B and reserve untouched examples. Check that the state changes exactly one aligned non-final token. Inputs are limited to 16 pairs and 512 tokens each.
 

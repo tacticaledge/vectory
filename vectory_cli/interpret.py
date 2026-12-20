@@ -1,10 +1,11 @@
 """Local-only model diagnostics."""
 import json
+from hmac import compare_digest
 from pathlib import Path
 import sys
 import uuid
 
-from vectory_interpret.contract import MODEL, REVISION, MAX_BYTES, LAYERS, Manifest, Report, decode, table, coverage
+from vectory_interpret.contract import MODEL, REVISION, MAX_BYTES, LAYERS, Manifest, Report, digest, decode, table, coverage
 from vectory_interpret.pairs import example, parse, recipe
 
 
@@ -18,6 +19,7 @@ def register(subparsers):
             inputs = command.add_mutually_exclusive_group(required=True)
             inputs.add_argument("pairs", type=Path, nargs="?")
             inputs.add_argument("--manifest", type=Path, help="Use the built-in experiment for a project.")
+            command.add_argument("--expect-manifest", help="Fingerprint shown separately in Vectory App")
             command.add_argument("--model-dir", type=Path, required=True)
             command.add_argument("--layers", type=int, nargs="+")
             command.add_argument("--device", choices=["cpu", "cuda", "mps"], default="cpu")
@@ -57,9 +59,14 @@ def run(args):
             raise ValueError("Project experiments set their own layers")
         pairs = example()
         manifest = Manifest.model_validate(decode(read(args.manifest)))
+        if (not args.expect_manifest or not args.expect_manifest.isascii() or manifest.binding == "0" * 64
+                or not compare_digest(digest(manifest.model_dump()), args.expect_manifest)):
+            raise ValueError("Verify --expect-manifest against the fingerprint shown in the project")
         if manifest.layers != LAYERS or manifest.recipe != recipe(pairs):
             raise ValueError("Unsupported project recipe")
     else:
+        if args.expect_manifest:
+            raise ValueError("Use --expect-manifest only with --manifest")
         pairs = parse(read(args.pairs))
         manifest = Manifest(version="study-v1", study=uuid.uuid4().hex, binding="0" * 64,
                             model=MODEL, revision=REVISION, recipe=recipe(pairs), layers=args.layers or LAYERS)
