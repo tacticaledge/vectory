@@ -22,7 +22,7 @@ def test_cli_version_uses_authoritative_component_version(capsys):
         main(["--version"])
 
     assert error.value.code == 0
-    assert cli_version == component_version == "1.8.0"
+    assert cli_version == component_version == "1.9.0"
     assert capsys.readouterr().out.strip() == f"Vectory CLI {component_version}"
 
 

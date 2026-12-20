@@ -47,7 +47,7 @@ from components.evaluators.rubric import (
 )
 from components.intervals import format_interval
 
-from . import __version__, trace_check
+from . import __version__, interpret, trace_check
 
 
 def _source_app_dir() -> Path | None:
@@ -1328,6 +1328,7 @@ def build_parser() -> argparse.ArgumentParser:
     rag_parser.set_defaults(func=run_rag_metrics)
 
     trace_check.register(subparsers)
+    interpret.register(subparsers)
 
     security_parser = subparsers.add_parser(
         "security-check", help="Check recorded traces for configured canary leaks and disallowed tool calls."

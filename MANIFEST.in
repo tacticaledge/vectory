@@ -9,3 +9,4 @@ recursive-include scripts *.py
 recursive-include tests *.py *.json *.csv
 
 recursive-include components/assets *.svg *.png
+recursive-include docs *.json

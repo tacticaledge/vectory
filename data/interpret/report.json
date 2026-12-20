@@ -1,0 +1,223 @@
+{
+  "version": "interpret-v1",
+  "runner": "1.9.0",
+  "manifest": {
+    "version": "study-v1",
+    "study": "bc4a4b89a971496bac28bcccfcae79c6",
+    "binding": "0000000000000000000000000000000000000000000000000000000000000000",
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+    "recipe": "b24c9ec782eca433b7cbdeab4fc56987cf9931e5c827be7a8d04d5a4ffa7f1c7",
+    "layers": [
+      0,
+      5,
+      11,
+      17,
+      22
+    ]
+  },
+  "source": "synthetic",
+  "tokenizer_sha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+  "template_config_sha256": "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583",
+  "method": "qwen2.post_block.single_token.v1",
+  "device": "cpu",
+  "dtype": "float32",
+  "torch": "2.9.1+cpu",
+  "transformers": "4.57.6",
+  "seconds": 32.99727941500001,
+  "peak_rss_bytes": 3463667712,
+  "peak_cuda_bytes": null,
+  "passes": 70,
+  "results": [
+    {
+      "pair": 1,
+      "split": "development",
+      "positive_label": "A",
+      "status": "inconclusive",
+      "length": 79,
+      "position": 56,
+      "scores": {
+        "positive": 1.837331771850586,
+        "negative": 1.667165756225586,
+        "positive_repeat": 1.837331771850586,
+        "negative_repeat": 1.667165756225586,
+        "irrelevant": 1.8879203796386719
+      },
+      "effects": []
+    },
+    {
+      "pair": 2,
+      "split": "development",
+      "positive_label": "B",
+      "status": "inconclusive",
+      "length": 79,
+      "position": 56,
+      "scores": {
+        "positive": -1.070974349975586,
+        "negative": -0.40645790100097656,
+        "positive_repeat": -1.070974349975586,
+        "negative_repeat": -0.40645790100097656,
+        "irrelevant": -0.4715995788574219
+      },
+      "effects": []
+    },
+    {
+      "pair": 3,
+      "split": "development",
+      "positive_label": "A",
+      "status": "measured",
+      "length": 79,
+      "position": 56,
+      "scores": {
+        "positive": 0.08763313293457031,
+        "negative": -0.016401290893554688,
+        "positive_repeat": 0.08763313293457031,
+        "negative_repeat": -0.016401290893554688,
+        "irrelevant": 0.2317829132080078
+      },
+      "effects": [
+        {
+          "layer": 0,
+          "forward": 0.10463333129882812,
+          "reverse": -0.09238433837890625,
+          "identity": -0.016401290893554688
+        },
+        {
+          "layer": 5,
+          "forward": 0.37899208068847656,
+          "reverse": -0.3198127746582031,
+          "identity": -0.016401290893554688
+        },
+        {
+          "layer": 11,
+          "forward": 0.07980728149414062,
+          "reverse": -0.14150047302246094,
+          "identity": -0.016401290893554688
+        },
+        {
+          "layer": 17,
+          "forward": 0.1730175018310547,
+          "reverse": -0.08491897583007812,
+          "identity": -0.016401290893554688
+        },
+        {
+          "layer": 22,
+          "forward": -0.026988983154296875,
+          "reverse": 0.09473609924316406,
+          "identity": -0.016401290893554688
+        }
+      ]
+    },
+    {
+      "pair": 4,
+      "split": "development",
+      "positive_label": "B",
+      "status": "inconclusive",
+      "length": 79,
+      "position": 56,
+      "scores": {
+        "positive": -1.8548831939697266,
+        "negative": -2.191587448120117,
+        "positive_repeat": -1.8548831939697266,
+        "negative_repeat": -2.191587448120117,
+        "irrelevant": -2.1997528076171875
+      },
+      "effects": []
+    },
+    {
+      "pair": 5,
+      "split": "held_out",
+      "positive_label": "A",
+      "status": "measured",
+      "length": 83,
+      "position": 60,
+      "scores": {
+        "positive": 0.33966827392578125,
+        "negative": -0.12947654724121094,
+        "positive_repeat": 0.33966827392578125,
+        "negative_repeat": -0.12947654724121094,
+        "irrelevant": -0.16235733032226562
+      },
+      "effects": [
+        {
+          "layer": 0,
+          "forward": 0.4934539794921875,
+          "reverse": -0.23026466369628906,
+          "identity": -0.12947654724121094
+        },
+        {
+          "layer": 5,
+          "forward": 0.5620765686035156,
+          "reverse": -0.2054920196533203,
+          "identity": -0.12947654724121094
+        },
+        {
+          "layer": 11,
+          "forward": 0.4112701416015625,
+          "reverse": -0.20981407165527344,
+          "identity": -0.12947654724121094
+        },
+        {
+          "layer": 17,
+          "forward": -0.10184288024902344,
+          "reverse": 0.2914161682128906,
+          "identity": -0.12947654724121094
+        },
+        {
+          "layer": 22,
+          "forward": -0.1360931396484375,
+          "reverse": 0.34894561767578125,
+          "identity": -0.12947654724121094
+        }
+      ]
+    },
+    {
+      "pair": 6,
+      "split": "held_out",
+      "positive_label": "B",
+      "status": "inconclusive",
+      "length": 83,
+      "position": 60,
+      "scores": {
+        "positive": -0.8328056335449219,
+        "negative": -0.9054107666015625,
+        "positive_repeat": -0.8328056335449219,
+        "negative_repeat": -0.9054107666015625,
+        "irrelevant": -0.8505268096923828
+      },
+      "effects": []
+    },
+    {
+      "pair": 7,
+      "split": "held_out",
+      "positive_label": "A",
+      "status": "inconclusive",
+      "length": 84,
+      "position": 61,
+      "scores": {
+        "positive": 0.7077560424804688,
+        "negative": 1.1313629150390625,
+        "positive_repeat": 0.7077560424804688,
+        "negative_repeat": 1.1313629150390625,
+        "irrelevant": 1.504446029663086
+      },
+      "effects": []
+    },
+    {
+      "pair": 8,
+      "split": "held_out",
+      "positive_label": "B",
+      "status": "inconclusive",
+      "length": 84,
+      "position": 61,
+      "scores": {
+        "positive": -2.971414566040039,
+        "negative": -2.319042205810547,
+        "positive_repeat": -2.971414566040039,
+        "negative_repeat": -2.319042205810547,
+        "irrelevant": -2.505636215209961
+      },
+      "effects": []
+    }
+  ]
+}
