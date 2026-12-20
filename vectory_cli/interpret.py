@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import uuid
 
-from vectory_interpret.contract import MODEL, REVISION, MAX_BYTES, LAYERS, Manifest, Report, decode, table
+from vectory_interpret.contract import MODEL, REVISION, MAX_BYTES, LAYERS, Manifest, Report, decode, table, coverage
 from vectory_interpret.pairs import example, parse, recipe
 
 
@@ -43,6 +43,7 @@ def run(args):
         return 0
     if args.operation == "inspect":
         report = Report.model_validate(decode(read(args.report)))
+        print(coverage(report))
         print(report.manifest.model, report.source, report.passes, "passes")
         for item in report.results:
             print(item.pair, item.split, item.status, item.scores or "")

@@ -1,3 +1,4 @@
+from pathlib import Path
 import json
 from types import SimpleNamespace
 
@@ -92,3 +93,11 @@ def test_alignment_rejects_multi_token_changes():
             return SimpleNamespace(input_ids=list(text), offset_mapping=[])
     with pytest.raises(Excluded, match="unaligned"):
         prepare(Tokenizer(), example()[0])
+
+
+def test_synthetic_example_crosses_both_orders():
+    from vectory_interpret.contract import coverage
+    folder = Path(__file__).resolve().parents[1] / "data/interpret"
+    report = Report.model_validate(decode((folder / "report.json").read_bytes()))
+    assert report.manifest.recipe == recipe(parse((folder / "refunds.jsonl").read_bytes())) == recipe(example())
+    assert "Inconclusive across label orders" in coverage(report)

@@ -1,0 +1,372 @@
+{
+  "$defs": {
+    "Effect": {
+      "additionalProperties": false,
+      "properties": {
+        "layer": {
+          "exclusiveMaximum": 24,
+          "minimum": 0,
+          "title": "Layer",
+          "type": "integer"
+        },
+        "forward": {
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Forward",
+          "type": "number"
+        },
+        "reverse": {
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Reverse",
+          "type": "number"
+        },
+        "identity": {
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Identity",
+          "type": "number"
+        }
+      },
+      "required": [
+        "layer",
+        "forward",
+        "reverse",
+        "identity"
+      ],
+      "title": "Effect",
+      "type": "object"
+    },
+    "Manifest": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "study-v1",
+          "title": "Version",
+          "type": "string"
+        },
+        "study": {
+          "maxLength": 32,
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Study",
+          "type": "string"
+        },
+        "binding": {
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Binding",
+          "type": "string"
+        },
+        "model": {
+          "const": "Qwen/Qwen2.5-0.5B-Instruct",
+          "title": "Model",
+          "type": "string"
+        },
+        "revision": {
+          "const": "7ae557604adf67be50417f59c2c2f167def9a775",
+          "title": "Revision",
+          "type": "string"
+        },
+        "recipe": {
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Recipe",
+          "type": "string"
+        },
+        "layers": {
+          "items": {
+            "exclusiveMaximum": 24,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 24,
+          "minItems": 1,
+          "title": "Layers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "version",
+        "study",
+        "binding",
+        "model",
+        "revision",
+        "recipe",
+        "layers"
+      ],
+      "title": "Manifest",
+      "type": "object"
+    },
+    "Result": {
+      "additionalProperties": false,
+      "properties": {
+        "pair": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Pair",
+          "type": "integer"
+        },
+        "split": {
+          "enum": [
+            "development",
+            "held_out"
+          ],
+          "title": "Split",
+          "type": "string"
+        },
+        "positive_label": {
+          "enum": [
+            "A",
+            "B"
+          ],
+          "title": "Positive Label",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "measured",
+            "unaligned",
+            "invalid_labels",
+            "inconclusive",
+            "control_failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "length": {
+          "anyOf": [
+            {
+              "maximum": 512,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Length"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "maximum": 510,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Position"
+        },
+        "scores": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scores"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "effects": {
+          "items": {
+            "$ref": "#/$defs/Effect"
+          },
+          "maxItems": 24,
+          "title": "Effects",
+          "type": "array"
+        }
+      },
+      "required": [
+        "pair",
+        "split",
+        "positive_label",
+        "status",
+        "effects"
+      ],
+      "title": "Result",
+      "type": "object"
+    },
+    "Scores": {
+      "additionalProperties": false,
+      "properties": {
+        "positive": {
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Positive",
+          "type": "number"
+        },
+        "negative": {
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Negative",
+          "type": "number"
+        },
+        "positive_repeat": {
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Positive Repeat",
+          "type": "number"
+        },
+        "negative_repeat": {
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Negative Repeat",
+          "type": "number"
+        },
+        "irrelevant": {
+          "maximum": 10000,
+          "minimum": -10000,
+          "title": "Irrelevant",
+          "type": "number"
+        }
+      },
+      "required": [
+        "positive",
+        "negative",
+        "positive_repeat",
+        "negative_repeat",
+        "irrelevant"
+      ],
+      "title": "Scores",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": "interpret-v1",
+      "title": "Version",
+      "type": "string"
+    },
+    "runner": {
+      "maxLength": 32,
+      "pattern": "^[0-9]+(\\.[0-9]+){1,3}(\\+cpu|\\+cu[0-9]+)?$",
+      "title": "Runner",
+      "type": "string"
+    },
+    "manifest": {
+      "$ref": "#/$defs/Manifest"
+    },
+    "source": {
+      "enum": [
+        "synthetic",
+        "local"
+      ],
+      "title": "Source",
+      "type": "string"
+    },
+    "tokenizer_sha256": {
+      "const": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+      "title": "Tokenizer Sha256",
+      "type": "string"
+    },
+    "template_config_sha256": {
+      "const": "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583",
+      "title": "Template Config Sha256",
+      "type": "string"
+    },
+    "method": {
+      "const": "qwen2.post_block.single_token.v1",
+      "title": "Method",
+      "type": "string"
+    },
+    "device": {
+      "enum": [
+        "cpu",
+        "cuda",
+        "mps"
+      ],
+      "title": "Device",
+      "type": "string"
+    },
+    "dtype": {
+      "const": "float32",
+      "title": "Dtype",
+      "type": "string"
+    },
+    "torch": {
+      "maxLength": 32,
+      "pattern": "^[0-9]+(\\.[0-9]+){1,3}(\\+cpu|\\+cu[0-9]+)?$",
+      "title": "Torch",
+      "type": "string"
+    },
+    "transformers": {
+      "maxLength": 32,
+      "pattern": "^[0-9]+(\\.[0-9]+){1,3}(\\+cpu|\\+cu[0-9]+)?$",
+      "title": "Transformers",
+      "type": "string"
+    },
+    "seconds": {
+      "maximum": 86400,
+      "minimum": 0,
+      "title": "Seconds",
+      "type": "number"
+    },
+    "peak_rss_bytes": {
+      "anyOf": [
+        {
+          "maximum": 4503599627370496,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Peak Rss Bytes"
+    },
+    "peak_cuda_bytes": {
+      "anyOf": [
+        {
+          "maximum": 4503599627370496,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Peak Cuda Bytes"
+    },
+    "passes": {
+      "maximum": 1232,
+      "minimum": 0,
+      "title": "Passes",
+      "type": "integer"
+    },
+    "results": {
+      "items": {
+        "$ref": "#/$defs/Result"
+      },
+      "maxItems": 16,
+      "minItems": 1,
+      "title": "Results",
+      "type": "array"
+    }
+  },
+  "required": [
+    "version",
+    "runner",
+    "manifest",
+    "source",
+    "tokenizer_sha256",
+    "template_config_sha256",
+    "method",
+    "device",
+    "dtype",
+    "torch",
+    "transformers",
+    "seconds",
+    "peak_rss_bytes",
+    "peak_cuda_bytes",
+    "passes",
+    "results"
+  ],
+  "title": "Report",
+  "type": "object"
+}

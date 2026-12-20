@@ -59,8 +59,14 @@ jobs:
 
       - name: Verify bundled branding from distributions
         run: python scripts/check_branding_distribution.py dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-wheel
+          path: dist/*.whl
+          if-no-files-found: error
 
   interpret:
+    needs: package
     name: CPU intervention and wheel smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 22
@@ -70,16 +76,23 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-wheel
+          path: dist
       - name: Test the optional extra on a CPU runner
         env:
           OMP_NUM_THREADS: "2"
         run: |
           python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install '.[interpret,dev]'
+          wheel=(dist/*.whl)
+          python -m pip install "${wheel[0]}[interpret,dev]"
           python -m pytest -q tests/test_interpret.py
-          python scripts/interpret_smoke.py
+          cp scripts/interpret_smoke.py "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          python interpret_smoke.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: interpret-synthetic
-          path: interpret-artifacts/
+          path: ${{ runner.temp }}/interpret-artifacts/

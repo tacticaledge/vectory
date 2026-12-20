@@ -3,7 +3,7 @@ import json
 import streamlit as st
 import plotly.graph_objects as go
 
-from vectory_interpret.contract import Report, decode, table
+from vectory_interpret.contract import Report, decode, table, coverage
 from vectory_interpret.pairs import example, parse
 
 
@@ -33,6 +33,7 @@ def render_interpretation():
     except ValueError:
         st.error("Invalid or unsupported report. Check the file with vectory interpret inspect.")
         return
+    st.info(coverage(report))
     st.write(report.manifest.model, report.source, report.passes, "forward passes")
     st.caption("Positive margins favor the positive action over its alternative. The chart shows patched minus "
                "original margins. Check the reverse direction and unrelated edit before interpreting any change.")
