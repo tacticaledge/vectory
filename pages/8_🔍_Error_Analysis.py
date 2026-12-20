@@ -273,6 +273,8 @@ with st.sidebar:
 # PHASE 1: Open Coding - Read and label traces
 # =============================================================================
 if phase == "Trace Analysis":
+    from components.interpret_view import render_interpretation
+    render_interpretation()
     render_trace_explorer(records)
 elif phase == "📖 Open Coding":
     section_header("📖 Open Coding", style="primary")
