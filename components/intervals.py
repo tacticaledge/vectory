@@ -33,19 +33,21 @@ resample repeats that item and the bounds collapse onto the point estimate. A ra
 observed on a single item therefore reports the full [0, 1] range instead of a
 zero-width interval dressed up as a 95% one.
 
-Everything here is offline and uses only the standard library, so two runs with the
-same seed produce identical bounds.
+Everything here is offline and deterministic: the resampling draws from a seeded
+generator and the closed-form bounds use SciPy's beta primitives, so two runs with
+the same seed produce identical bounds.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from math import exp, floor, lgamma, log, log1p, sqrt
+from math import floor, sqrt
 from random import Random
 from statistics import NormalDist, fmean
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+from scipy.special import betainc, betaincinv
 
 
 DEFAULT_CONFIDENCE = 0.95
@@ -54,12 +56,6 @@ DEFAULT_SEED = 42
 METHODS = ("percentile", "basic", "bca")
 
 _NORMAL = NormalDist()
-
-# Continued-fraction and bisection budgets. Both terminate far earlier in practice;
-# the caps only keep a pathological input from looping without end.
-_BETA_TERMS = 300
-_BETA_BISECTIONS = 200
-_BETA_TOLERANCE = 1e-15
 
 # A statistic maps the pooled observations of one resample to a single number.
 Statistic = Callable[[Sequence[float]], float]
@@ -139,44 +135,12 @@ def wilson_interval(
     )
 
 
-def _beta_continued_fraction(x: float, a: float, b: float) -> float:
-    """Modified Lentz evaluation of the continued fraction for I_x(a, b).
-
-    The recurrence is the standard one for the incomplete beta function; `tiny`
-    replaces a denominator that underflows to zero so the iteration keeps going
-    instead of dividing by it.
-    """
-
-    tiny = 1e-300
-    total, ahead, behind = a + b, a + 1.0, a - 1.0
-    c = 1.0
-    d = 1.0 - total * x / ahead
-    if abs(d) < tiny:
-        d = tiny
-    d = 1.0 / d
-    fraction = d
-    for term in range(1, _BETA_TERMS):
-        even = 2 * term
-        for numerator in (
-            term * (b - term) * x / ((behind + even) * (a + even)),
-            -(a + term) * (total + term) * x / ((a + even) * (ahead + even)),
-        ):
-            d = 1.0 + numerator * d
-            if abs(d) < tiny:
-                d = tiny
-            c = 1.0 + numerator / c
-            if abs(c) < tiny:
-                c = tiny
-            d = 1.0 / d
-            delta = d * c
-            fraction *= delta
-        if abs(delta - 1.0) < _BETA_TOLERANCE:
-            break
-    return fraction
-
-
 def regularized_incomplete_beta(x: float, a: float, b: float) -> float:
-    """Regularized incomplete beta function I_x(a, b): the Beta(a, b) CDF at `x`."""
+    """Regularized incomplete beta function I_x(a, b): the Beta(a, b) CDF at `x`.
+
+    SciPy's `betainc` does the numerics; this wrapper only rejects shapes outside the
+    domain, which SciPy would answer with a NaN, and clamps `x` to the support.
+    """
 
     if a <= 0.0 or b <= 0.0:
         raise ValueError("Beta shape parameters must be positive")
@@ -184,21 +148,11 @@ def regularized_incomplete_beta(x: float, a: float, b: float) -> float:
         return 0.0
     if x >= 1.0:
         return 1.0
-    front = exp(a * log(x) + b * log1p(-x) - (lgamma(a) + lgamma(b) - lgamma(a + b)))
-    # The fraction only converges quickly below the distribution's mode, so the far
-    # side is reached through the symmetry I_x(a, b) = 1 - I_(1-x)(b, a).
-    if x < (a + 1.0) / (a + b + 2.0):
-        return min(1.0, front * _beta_continued_fraction(x, a, b) / a)
-    return max(0.0, 1.0 - front * _beta_continued_fraction(1.0 - x, b, a) / b)
+    return float(betainc(a, b, x))
 
 
 def beta_quantile(probability: float, a: float, b: float) -> float:
-    """Inverse of `regularized_incomplete_beta`, found by bisection on [0, 1].
-
-    The CDF is monotone, so bisection converges on every input without needing a
-    derivative or a starting guess. Beta(1, b) and Beta(a, 1) are inverted in closed
-    form instead, which keeps the 0-success and all-success binomial bounds exact.
-    """
+    """Inverse of `regularized_incomplete_beta`, from SciPy's `betaincinv`."""
 
     if not 0.0 <= probability <= 1.0:
         raise ValueError("Quantile probability must be between 0 and 1")
@@ -206,20 +160,7 @@ def beta_quantile(probability: float, a: float, b: float) -> float:
         raise ValueError("Beta shape parameters must be positive")
     if probability in (0.0, 1.0):
         return probability
-    if a == 1.0:
-        return 1.0 - (1.0 - probability) ** (1.0 / b)
-    if b == 1.0:
-        return probability ** (1.0 / a)
-    low, high = 0.0, 1.0
-    for _ in range(_BETA_BISECTIONS):
-        middle = (low + high) / 2.0
-        if regularized_incomplete_beta(middle, a, b) < probability:
-            low = middle
-        else:
-            high = middle
-        if high - low <= _BETA_TOLERANCE:
-            break
-    return (low + high) / 2.0
+    return float(betaincinv(a, b, probability))
 
 
 def clopper_pearson_interval(

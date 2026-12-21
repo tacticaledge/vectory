@@ -149,6 +149,29 @@ def test_incomplete_beta_and_its_inverse_agree_with_the_closed_forms():
         )
 
 
+def test_exact_bounds_keep_their_precision_deep_in_the_tail():
+    # A large suite pushes the bounds down to the 1e-4 range, where a bound is only
+    # useful if it is accurate relatively and not merely to some absolute step size.
+    # Beta(1, b) and Beta(a, 1) invert in closed form, and the 0-success and
+    # all-success binomial bounds land exactly on those two shapes.
+    assert beta_quantile(0.025, 1.0, 10_000.0) == pytest.approx(
+        1.0 - 0.975 ** (1 / 10_000), rel=1e-12
+    )
+    assert beta_quantile(0.975, 10_000.0, 1.0) == pytest.approx(
+        0.975 ** (1 / 10_000), rel=1e-12
+    )
+
+    clean = clopper_pearson_interval(0, 10_000, one_sided=True).high
+    assert clean == pytest.approx(1.0 - 0.05 ** (1 / 10_000), rel=1e-12)
+    assert 0.0 < clean < 1e-3
+
+    # The general shapes have no closed form, so the bound is checked by putting it
+    # back through the CDF it inverts, which must return the requested 95% there.
+    upper = clopper_pearson_interval(1, 10_000, one_sided=True).high
+    assert regularized_incomplete_beta(upper, 2.0, 9_999.0) == pytest.approx(0.95, rel=1e-9)
+    assert 0.0 < upper < 1e-3
+
+
 def test_invalid_exact_interval_inputs_are_rejected():
     with pytest.raises(ValueError):
         clopper_pearson_interval(1, 0)
