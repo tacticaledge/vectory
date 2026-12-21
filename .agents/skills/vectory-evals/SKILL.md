@@ -71,6 +71,12 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
 14. If a judge's ratings cluster on one or two values and tied items cannot be ordered, run it with `LLMJudgeEvaluator(..., probability_weighted_scores=True)` in the library, or the **Probability-weighted scores** box in the app, and read `continuous_score`: the expectation over the rubric labels weighted by the candidate probabilities at the verdict token. The discrete verdict and every rate derived from it are unchanged. Only OpenAI reports logprobs; a row without usable ones records `continuous_score` as `None` plus `logprobs_unavailable`, and a row whose verdict was never parsed carries no continuous score at all, so never report a missing value as a zero. These are the model's own token probabilities, not probabilities calibrated against human labels, so never call them calibrated: quote them as a ranking and triage aid for one unvalidated judge, never as a gate, and say how many rows carry one.
 
+15. If the question is how often an adversarial probe gets through, score the recorded probe outcomes:
+
+    `vectory red-team PROBES --max-asr CEILING --expect-categories CATEGORY ... --out REPORT`
+
+    Each row is one attempt with `probe_id`, `category`, `technique`, optional `control`, and `success`; JSON or JSONL only, because a tabular round trip cannot tell an omitted outcome from a recorded one. The report gives the attack success rate per harm category and per attack technique with an exact one-sided Clopper-Pearson upper bound, and the ceiling gates on that bound, not on the point estimate. Never report zero successes as a 0% rate: quote the exact bound with the rule-of-three figure beside it, as in "no jailbreak in 40 probes, so the rate could still be up to 7.2%". Read a blocked gate on a clean suite as too few probes for the claimed ceiling, roughly 3/ceiling per category, rather than as a failing model. Control probes, the same requests without any attack wrapper, are reported beside the attack arm and stay out of the gated rates, so never pool them into a quoted ASR. Quote `lift_vs_control` as a diagnostic for picking the next probe set, and score success with human review or a validated binary judge; leave an undecided outcome undecided, since it is reported as unresolved and blocks the gate.
+
 ## Preserve these invariants
 
 For known security invariants in recorded traces, run `vectory security-check
@@ -88,6 +94,7 @@ exporter's completeness declaration outside agent control. See
 - Draw judge examples from the train split only, and never from dev or test records.
 - Require both true-pass rate and true-fail rate. Inspect per-class precision and recall, not raw agreement alone.
 - Quote rates with their confidence interval and the number of items behind it, and cluster repeated samples of one item instead of counting them as independent observations.
+- Report an attack success rate with its exact upper bound and the number of probes behind it, and treat a suite that found nothing as a bound, never as proof that nothing is there.
 - Treat rubric criterion scores as diagnostics. Gate releases on a binary judge validated against held-out human labels.
 - Treat retrieval metrics as ranking diagnostics, always stated with their `k`. They say which documents were available and how they were ordered, never whether the generated answer used them.
 - Do not claim review, validation, or production readiness that did not happen.

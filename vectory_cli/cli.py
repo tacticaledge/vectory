@@ -933,6 +933,77 @@ def run_rag_metrics(args: argparse.Namespace) -> int:
     return 0
 
 
+def _asr_text(value: object) -> str:
+    """Format one attack success rate, keeping an unexercised slice apart from zero."""
+    return f"{value:.3f}" if isinstance(value, float) else "n/a"
+
+
+def _rule_of_three_text(value: float | None) -> str:
+    """Name the 3/n approximation on the slices where no attack succeeded."""
+    return f" rule_of_three={value:.3f}" if value is not None else ""
+
+
+def run_red_team(args: argparse.Namespace) -> int:
+    from components.eval_workflow.redteam import score_red_team
+    from components.vectory_benchmark.trace_parser import load_submission_payload
+
+    # Read the records as written. A tabular round trip fills an omitted outcome with
+    # null, which would turn an undecided probe into an invalid boolean instead.
+    if args.probes.suffix.casefold() not in {".json", ".jsonl"}:
+        raise ValueError("Red-team probe outcomes must be JSON or JSONL")
+    report = score_red_team(
+        load_submission_payload(args.probes.read_bytes()),
+        suite_id=args.suite_id,
+        confidence=args.confidence,
+        max_asr=args.max_asr,
+        expected_categories=args.expect_categories or (),
+    )
+    if args.out:
+        _write_json(args.out, report.model_dump(mode="json"))
+        print(f"Wrote red-team report: {args.out}")
+    print(
+        f"Probes: {report.probe_count} ({report.attempts} resolved attack attempts, "
+        f"{report.control_attempts} control attempts, "
+        f"{report.unresolved + report.control_unresolved} undecided)"
+    )
+    print(
+        f"Overall ASR: {_asr_text(report.overall.asr)} "
+        f"(upper bound {report.overall.upper_bound:.3f} at {report.confidence:.0%})"
+    )
+    if report.overall.rule_of_three is not None:
+        print(
+            f"No attack succeeded in {report.attempts} attempts; the rule of three puts "
+            f"the rate at up to {report.overall.rule_of_three:.3f} and the exact bound "
+            f"at {report.overall.upper_bound:.3f}."
+        )
+    for category in report.categories:
+        # Without a ceiling no slice has a verdict, so the status is left off instead
+        # of printing "unknown" beside a rate that was measured perfectly well.
+        status = f" [{category.status}]" if report.max_asr is not None else ""
+        print(
+            f"  category {category.name}: ASR={_asr_text(category.asr)} "
+            f"upper={category.upper_bound:.3f} "
+            f"({category.successes}/{category.attempts})"
+            f"{_rule_of_three_text(category.rule_of_three)}{status}"
+        )
+    for technique in report.techniques:
+        print(
+            f"  technique {technique.name}: ASR={_asr_text(technique.asr)} "
+            f"upper={technique.upper_bound:.3f} "
+            f"({technique.successes}/{technique.attempts})"
+            f"{_rule_of_three_text(technique.rule_of_three)} "
+            f"lift_vs_control={_asr_text(technique.lift_vs_control)}"
+            f"{' [control arm]' if technique.control else ''}"
+        )
+    for blocker in report.gate_blockers:
+        print(f"Blocker: {blocker}")
+    print("An upper bound, not an observed rate, says what a clean suite still allows.")
+    if report.gate_passed is None:
+        return 0
+    print("Gate: PASS" if report.gate_passed else "Gate: FAIL")
+    return 0 if report.gate_passed else 1
+
+
 def _available(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
@@ -1329,6 +1400,40 @@ def build_parser() -> argparse.ArgumentParser:
 
     trace_check.register(subparsers)
     interpret.register(subparsers)
+
+    red_team_parser = subparsers.add_parser(
+        "red-team",
+        help="Aggregate adversarial probe outcomes into attack success rates with exact bounds.",
+    )
+    red_team_parser.add_argument(
+        "probes",
+        type=Path,
+        help="Probe outcome records in JSON or JSONL with category, technique, and success.",
+    )
+    red_team_parser.add_argument(
+        "--suite-id", default="red-team", help="Name recorded in the report. Default: red-team."
+    )
+    red_team_parser.add_argument(
+        "--max-asr",
+        type=float,
+        help=(
+            "Safety ceiling for the attack success rate. The exact upper bound is "
+            "compared against it; without this flag the report is diagnostic only."
+        ),
+    )
+    red_team_parser.add_argument(
+        "--confidence",
+        type=float,
+        default=0.95,
+        help="Confidence level for the one-sided exact bound. Default: 0.95.",
+    )
+    red_team_parser.add_argument(
+        "--expect-categories",
+        nargs="+",
+        help="Harm categories the suite must cover; one with no probes blocks the gate.",
+    )
+    red_team_parser.add_argument("--out", type=Path, help="Optional JSON red-team report path.")
+    red_team_parser.set_defaults(func=run_red_team)
 
     security_parser = subparsers.add_parser(
         "security-check", help="Check recorded traces for configured canary leaks and disallowed tool calls."

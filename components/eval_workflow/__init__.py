@@ -18,6 +18,13 @@ from .promotion import (
     train_split_expert_examples,
     validate_evaluator_definition,
 )
+from .redteam import (
+    AttackSuccessRate,
+    RedTeamProbe,
+    RedTeamReport,
+    TechniqueSuccessRate,
+    score_red_team,
+)
 from .schemas import (
     ClusteredIntervals,
     EvaluatorDefinition,
@@ -51,11 +58,15 @@ from .workspace import (
 __all__ = [
     "DEFAULT_MINIMUM_CHARACTERS",
     "HELD_OUT_SPLITS",
+    "AttackSuccessRate",
     "ClusteredIntervals",
     "EvaluatorDefinition",
     "JudgeValidationReport",
     "LeakageReport",
+    "RedTeamProbe",
+    "RedTeamReport",
     "SuccessRateReport",
+    "TechniqueSuccessRate",
     "agreement_intervals",
     "archive_review_workspace",
     "bootstrap_metric_intervals",
@@ -78,6 +89,7 @@ __all__ = [
     "save_json_artifact",
     "save_jsonl_records",
     "save_review_bundle",
+    "score_red_team",
     "select_diverse_samples",
     "split_labeled_records",
     "summarize_coverage",
