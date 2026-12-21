@@ -1,0 +1,53 @@
+# Vectory
+
+Evaluate AI agents, LLM applications and retrieval systems. Inspect a failed tool call, turn it into a regression test and check how a proposed fix changes the outcome.
+
+## Start locally
+
+Use Python 3.10 or newer in a virtual environment.
+
+```bash
+python -m pip install vectoryai
+vectory app
+```
+
+**What opens in my browser?** The Python package includes a local Streamlit interface. By default, `vectory app` starts it at http://localhost:8501. You can also run the CLI without launching a browser. Run `vectory --help` to see the available commands.
+
+**Where is the hosted app?** [Vectory’s hosted workspace](https://app.vectoryai.com/) is a separate web application for teams. The local toolkit runs without a Vectory account. If you choose a provider-backed judge, it sends the evaluation inputs to the provider you configure.
+
+## Investigate a model decision
+
+Would an agent wait for a customer to approve a refund? In one synthetic test, changing the folder color flipped the answer while approval was still pending.
+
+[Explore the interactive experiment](https://vectoryai.com/interpretability/) · [Read the case study](https://vectoryai.com/blog/activation-patching-refund-approval/)
+
+Vectory 1.9 adds **mechanistic interpretability** for a pinned Qwen2.5-0.5B-Instruct checkpoint. Compare two prompts, swap the internal state at a single token and measure the change in the model’s preference. Review the reverse swap, unrelated edit and excluded comparisons alongside the layer results.
+
+To run the experiment, start with Python 3.12 and install the optional runtime.
+
+```bash
+python -m pip install 'vectoryai[interpret]'
+vectory interpret example > pairs.jsonl
+```
+
+Follow the [local setup guide](https://github.com/tacticaledge/vectory/blob/v1.9.1/docs/interpretability.md) to download the six required model files into an empty `approved-snapshot` directory. Then run the study.
+
+```bash
+vectory interpret validate pairs.jsonl --model-dir ./approved-snapshot
+vectory interpret run pairs.jsonl --model-dir ./approved-snapshot --out report.json
+vectory interpret inspect report.json
+```
+
+The CLI runs inference locally. You can inspect the report in **Error Analysis → Trace Analysis** in the local interface. This experiment tests a fresh model run. To establish whether a real agent acted too early, check the recorded order of events.
+
+## Choose an evaluation
+
+| What do you want to check? | Where to start |
+| --- | --- |
+| Did a refund go out before approval? | [Compare two recorded traces](https://github.com/tacticaledge/vectory/blob/v1.9.1/docs/trace_analytics.md) with `vectory trace-check`. |
+| Does an AI judge agree with reviewers? | [Label examples and validate a judge](https://github.com/tacticaledge/vectory/blob/v1.9.1/docs/evaluation_workflow.md) on held-out data. |
+| Did retrieval find the right documents? | Use `vectory rag --help` for precision, recall, MRR and NDCG. |
+| Did a tool call break policy? | [Check recorded evidence](https://github.com/tacticaledge/vectory/blob/v1.9.1/docs/security_checks.md) against tool allowlists and synthetic canaries. |
+| Is a change ready to release? | [Run a benchmark](https://github.com/tacticaledge/vectory/blob/v1.9.1/docs/vectory_benchmark.md) and set thresholds for your CI pipeline. |
+
+[Full documentation and examples](https://github.com/tacticaledge/vectory/tree/v1.9.1) · [Report an issue](https://github.com/tacticaledge/vectory/issues) · [MIT license](https://github.com/tacticaledge/vectory/blob/v1.9.1/LICENSE)

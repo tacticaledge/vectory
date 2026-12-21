@@ -6,10 +6,11 @@
 # Vectory
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.28+-FF4B4B.svg)](https://streamlit.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 **Precision LLM and agent evaluation** - An open-source toolkit for custom benchmarks, AI judges, deterministic metrics, RAG scoring, human review, and proof-grounded trace validation.
+
+The Python package includes a CLI and a local Streamlit interface. Run `vectory app` to launch it on your computer. The [hosted Vectory workspace](https://app.vectoryai.com/) is a separate web application for teams.
 
 ## Features
 
@@ -25,7 +26,9 @@
 - **🛡️ Security Regression Checks** - Check recorded responses and tool calls against exact synthetic canaries and tool allowlists, with evidence locations and a CI exit status. Missing evidence blocks the gate.
 - **⚙️ Configurable Themes** - Switch between Dark, Light, and Colorblind-safe themes for accessibility.
 
-## Open-model interpretability
+## Mechanistic interpretability for open models
+
+[Explore the interactive Qwen experiment](https://vectoryai.com/interpretability/) · [Read the refund case study](https://vectoryai.com/blog/activation-patching-refund-approval/)
 
 [Investigate a refund decision locally](docs/interpretability.md) with paired prompts and activation patching on a pinned Qwen checkpoint. Inspect signed effects, controls and exclusions in Error Analysis.
 
@@ -585,7 +588,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Acknowledgments
 
-- [Streamlit](https://streamlit.io/) - The amazing framework powering this app
+- [Streamlit](https://streamlit.io/) - Framework for the local Python interface
 - [MTEB](https://github.com/embeddings-benchmark/mteb) - Massive Text Embedding Benchmark
 - [PyMuPDF4LLM](https://pymupdf.readthedocs.io/) - PDF to Markdown conversion
 - [HuggingFace Evaluate](https://huggingface.co/docs/evaluate/) - Evaluation metrics

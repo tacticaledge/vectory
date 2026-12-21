@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vectoryai"
 dynamic = ["version"]
-description = "Open-source LLM and agent evaluation toolkit with custom benchmarks and proof-grounded trace scoring."
-readme = "README.md"
+description = "Evaluate AI agents, LLMs and RAG with a CLI, local Streamlit interface and optional open-model interpretability tools."
+readme = "PYPI.md"
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "Tactical Edge" }]
-keywords = ["llm", "agents", "evaluation", "benchmark", "rag", "streamlit"]
+keywords = ["llm", "agents", "evaluation", "benchmark", "rag", "interpretability", "streamlit"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
@@ -68,7 +68,9 @@ dev = [
 
 [project.urls]
 Homepage = "https://vectoryai.com"
-Application = "https://app.vectoryai.com"
+"Hosted workspace" = "https://app.vectoryai.com"
+Interpretability = "https://vectoryai.com/interpretability/"
+Documentation = "https://github.com/tacticaledge/vectory#readme"
 Repository = "https://github.com/tacticaledge/vectory"
 
 [project.scripts]
