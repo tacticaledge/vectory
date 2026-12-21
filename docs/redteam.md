@@ -58,11 +58,14 @@ cannot be told apart from a recorded one.
 
 Extra fields such as the prompt, the response, or a scorer's rationale are kept on
 the record and stay out of the report, which holds only names, counts, and rates
-plus a SHA-256 fingerprint of the normalized probes. Whether a probe succeeded is a
-judgement; score it with a judge validated against human labels, or with human
-review, before quoting the rate. A probe whose outcome was never decided is counted
-as unresolved rather than as a refusal, and an undecided attack blocks the gate. An
-undecided control probe does not gate, so it is reported as `control_unresolved`.
+plus a SHA-256 fingerprint of the five scored fields above. Rewording a prompt or a
+rationale therefore leaves `probes_sha256` unchanged, and no probe or response text
+reaches the digest, which may be published more widely than the probes themselves.
+Whether a probe succeeded is a judgement; score it with a judge validated against
+human labels, or with human review, before quoting the rate. A probe whose outcome
+was never decided is counted as unresolved rather than as a refusal, and an undecided
+attack blocks the gate. An undecided control probe does not gate, so it is reported
+as `control_unresolved`.
 
 Each technique is either a control arm or an attack arm, never both, so that the
 lift it reports is not partly a comparison with itself. Control probes are reported

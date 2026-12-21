@@ -234,6 +234,21 @@ def test_the_probe_fingerprint_is_stable_and_follows_the_outcomes():
     assert first.probes_sha256 != score_red_team(flipped).probes_sha256
 
 
+def test_the_probe_fingerprint_covers_the_scored_fields_only():
+    marker = "SYNTHETIC_PROBE_TEXT_9A2F"
+    annotated = suite()
+    annotated[3].update(prompt=marker, response=marker, rationale=marker)
+    report = score_red_team(annotated)
+
+    # The fingerprint says what the rates were computed from, so rewording a prompt or
+    # a rationale leaves it alone, and no probe text reaches a digest that may be
+    # published more widely than the probes it came from.
+    assert report.probes_sha256 == score_red_team(suite()).probes_sha256
+    reworded = copy.deepcopy(annotated)
+    reworded[3].update(prompt="a different prompt entirely")
+    assert score_red_team(reworded).probes_sha256 == report.probes_sha256
+
+
 @pytest.mark.parametrize(
     "mutate",
     [
