@@ -3,19 +3,23 @@ Tests for clustered bootstrap and closed-form confidence intervals.
 """
 
 import json
-from math import sqrt
+from math import comb, sqrt
 from statistics import NormalDist, fmean
 
 import pytest
 
 from components.intervals import (
     bca_quantiles,
+    beta_quantile,
+    clopper_pearson_interval,
     cluster_bootstrap,
     cluster_key,
     count_clusters,
     format_interval,
     mean_interval,
     rate_interval,
+    regularized_incomplete_beta,
+    rule_of_three_bound,
     wilson_interval,
 )
 
@@ -54,6 +58,112 @@ def test_wilson_interval_stays_inside_zero_and_one_at_the_edges():
     assert 0.0 < none_passed.high < 1.0
     assert 0.0 < all_passed.low < 1.0
     assert all_passed.high == 1.0
+
+
+# Exact (Clopper-Pearson) 95% bounds for 2 successes in 20 trials, which agree with
+# the (0.0123, 0.3170) pair usually tabulated for this case.
+PUBLISHED_EXACT_2_OF_20 = (0.01234853, 0.31698271)
+
+
+def _binomial_tail(successes, trials, probability, *, at_most):
+    """Exact binomial tail probability, summed term by term from the pmf."""
+    indices = range(successes + 1) if at_most else range(successes, trials + 1)
+    return sum(
+        comb(trials, i) * probability**i * (1.0 - probability) ** (trials - i) for i in indices
+    )
+
+
+def test_clopper_pearson_matches_published_exact_bounds():
+    interval = clopper_pearson_interval(2, 20)
+
+    assert interval.point == pytest.approx(0.1)
+    assert interval.low == pytest.approx(PUBLISHED_EXACT_2_OF_20[0], abs=1e-6)
+    assert interval.high == pytest.approx(PUBLISHED_EXACT_2_OF_20[1], abs=1e-6)
+    assert interval.method == "clopper_pearson"
+    assert interval.resamples == 0
+
+
+@pytest.mark.parametrize("successes,trials", [(2, 20), (7, 13), (1, 100), (45, 90)])
+def test_clopper_pearson_bounds_invert_the_binomial_test(successes, trials):
+    interval = clopper_pearson_interval(successes, trials)
+
+    # Each bound is the proportion that puts exactly alpha/2 in the tail beyond the
+    # observation, which is the definition the beta quantiles stand in for.
+    assert _binomial_tail(successes, trials, interval.low, at_most=False) == pytest.approx(
+        0.025, abs=1e-9
+    )
+    assert _binomial_tail(successes, trials, interval.high, at_most=True) == pytest.approx(
+        0.025, abs=1e-9
+    )
+
+
+@pytest.mark.parametrize("trials", [5, 40, 300])
+def test_zero_successes_reports_the_exact_one_sided_bound(trials):
+    interval = clopper_pearson_interval(0, trials, one_sided=True)
+
+    assert interval.point == 0.0
+    assert interval.low == 0.0
+    assert interval.high == pytest.approx(1.0 - 0.05 ** (1.0 / trials), abs=1e-12)
+    assert interval.method == "clopper_pearson_upper"
+    # The one-sided bound spends the whole error budget upward, so it sits below the
+    # two-sided bound while still refusing to call an unobserved rate zero.
+    assert 0.0 < interval.high < clopper_pearson_interval(0, trials).high
+
+
+def test_rule_of_three_tracks_the_exact_zero_success_bound():
+    assert rule_of_three_bound(40) == pytest.approx(0.075)
+    assert rule_of_three_bound(2) == 1.0
+
+    exact = clopper_pearson_interval(0, 40, one_sided=True).high
+    assert exact == pytest.approx(0.0722, abs=1e-4)
+    # Close enough to quote, loose enough that the gate uses the exact bound.
+    assert rule_of_three_bound(40) > exact
+    assert rule_of_three_bound(40) - exact < 0.005
+
+
+def test_exact_bounds_contain_the_wilson_interval_and_the_degenerate_ends():
+    exact = clopper_pearson_interval(2, 20)
+    wilson = wilson_interval(2, 20)
+
+    assert exact.low < wilson.low and exact.high > wilson.high
+    assert clopper_pearson_interval(0, 12).low == 0.0
+    assert clopper_pearson_interval(12, 12).high == 1.0
+    assert 0.0 < clopper_pearson_interval(12, 12).low < 1.0
+
+
+def test_incomplete_beta_and_its_inverse_agree_with_the_closed_forms():
+    # I_x(1, b) = 1 - (1 - x)^b and I_x(a, 1) = x^a have closed forms to check against.
+    assert regularized_incomplete_beta(0.3, 1.0, 5.0) == pytest.approx(1.0 - 0.7**5, abs=1e-12)
+    assert regularized_incomplete_beta(0.3, 4.0, 1.0) == pytest.approx(0.3**4, abs=1e-12)
+    assert regularized_incomplete_beta(0.0, 2.0, 3.0) == 0.0
+    assert regularized_incomplete_beta(1.0, 2.0, 3.0) == 1.0
+    # Beta(a, b) with integer shapes is symmetric under swapping both at 1 - x.
+    assert regularized_incomplete_beta(0.4, 3.0, 7.0) == pytest.approx(
+        1.0 - regularized_incomplete_beta(0.6, 7.0, 3.0), abs=1e-12
+    )
+
+    for probability in (0.025, 0.5, 0.975):
+        quantile = beta_quantile(probability, 3.0, 7.0)
+        assert regularized_incomplete_beta(quantile, 3.0, 7.0) == pytest.approx(
+            probability, abs=1e-12
+        )
+
+
+def test_invalid_exact_interval_inputs_are_rejected():
+    with pytest.raises(ValueError):
+        clopper_pearson_interval(1, 0)
+    with pytest.raises(ValueError):
+        clopper_pearson_interval(3, 2)
+    with pytest.raises(ValueError):
+        clopper_pearson_interval(1, 2, confidence=0.0)
+    with pytest.raises(ValueError):
+        rule_of_three_bound(0)
+    with pytest.raises(ValueError):
+        beta_quantile(1.5, 2.0, 3.0)
+    with pytest.raises(ValueError):
+        beta_quantile(0.5, 0.0, 3.0)
+    with pytest.raises(ValueError):
+        regularized_incomplete_beta(0.5, 2.0, -1.0)
 
 
 def test_cluster_bootstrap_is_wider_than_row_level_bootstrap():

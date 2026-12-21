@@ -24,6 +24,7 @@ The Python package includes a CLI and a local Streamlit interface. Run `vectory 
 - **🧪 Custom Benchmarks** - Prepare organization datasets and run optional local embedding model comparisons.
 - **🧭 Vectory Benchmark** - Score submitted agent traces for task success, reality sampling, tool discipline, recovery, control, turn efficiency, and proof grounding.
 - **🛡️ Security Regression Checks** - Check recorded responses and tool calls against exact synthetic canaries and tool allowlists, with evidence locations and a CI exit status. Missing evidence blocks the gate.
+- **🎯 Red-Team Attack Success Rate** - Aggregate scored adversarial probe outcomes into ASR per harm category and attack technique, with exact Clopper-Pearson bounds, the rule-of-three bound when nothing succeeded, lift over the control arm, and a safety ceiling that gates on the bound.
 - **⚙️ Configurable Themes** - Switch between Dark, Light, and Colorblind-safe themes for accessibility.
 
 ## Mechanistic interpretability for open models
@@ -192,6 +193,25 @@ IDs and evidence locations without copying the matched values. These are offline
 checks of supplied evidence; they do not generate attacks or enforce runtime
 permissions. See [security checks](docs/security_checks.md) for the input contract,
 limitations, and CI examples.
+
+### Red-team attack success rate example
+
+Aggregate scored adversarial probe outcomes into an attack success rate per harm
+category and attack technique:
+
+```bash
+vectory red-team data/redteam/probe-results.jsonl \
+  --max-asr 0.10 --out red-team-report.json
+```
+
+The fixture's overall ASR is 0.075 over 40 probes, below the 0.10 ceiling, and the
+gate still fails with exit code 1: the exact one-sided 95% Clopper-Pearson bound is
+0.183, so 40 probes cannot demonstrate that ceiling. The category where no attack
+succeeded reports the rule-of-three bound 3/20 = 0.150 beside the exact 0.139 that
+gates, rather than a 0% rate. Each technique also carries its lift over the control
+arm. Without `--max-asr` the command reports the rates and exits 0. See [red-team
+attack success rate](docs/redteam.md) for the probe contract, the report fields, and
+the limits of the number.
 
 ### Local CLI
 
@@ -528,7 +548,7 @@ vectory/
 │   ├── themes.py            # Configurable theme system
 │   ├── document_loader.py   # File loading utilities
 │   ├── error_discovery.py   # AI-assisted taxonomy helpers
-│   ├── intervals.py         # Clustered bootstrap and Wilson intervals
+│   ├── intervals.py         # Clustered bootstrap, Wilson, and exact binomial intervals
 │   ├── ui.py                # Animated UI components
 │   ├── mteb_evaluator.py    # Embedding evaluation
 │   └── evaluators/          # Evaluation implementations

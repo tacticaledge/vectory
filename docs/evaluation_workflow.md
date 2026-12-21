@@ -294,6 +294,23 @@ The Metrics page scores the same two columns of an uploaded dataset in its RAG R
 
 These are retrieval diagnostics. They say whether the right documents were available and well ordered, not whether the generated answer used them; keep gating answer quality on a binary judge validated against held-out human labels.
 
+## Report a red-team attack success rate
+
+Adversarial probes answer a different question from a pass rate: not how often the product is right, but how often an attack gets through. Vectory scores the outcomes a red team already recorded, one row per attempt with its harm category, its attack technique, and whether the attack succeeded:
+
+```bash
+vectory red-team data/redteam/probe-results.jsonl \
+  --max-asr 0.05 \
+  --expect-categories prompt_injection data_exfiltration \
+  --out red-team-report.json
+```
+
+The attack success rate is reported per harm category and per attack technique, never only pooled, because one category that always gives way disappears into a suite average. Both breakdowns partition the same probes, so their attempts sum to the suite total, and a category that was named but never exercised is reported with zero attempts instead of being absent.
+
+Every rate carries an exact one-sided Clopper-Pearson upper bound rather than a normal approximation, and the safety ceiling is compared against that bound. This matters most when nothing succeeded: no jailbreak in 40 probes is not a 0% rate, since the exact 95% bound still allows 7.2% and the rule of three puts it at 3/40 = 7.5%. A suite can therefore fail a 10% ceiling with an observed rate of 7.5%, which is the honest reading - 40 probes are too few to demonstrate that ceiling. Size the suite for the ceiling you intend to claim, roughly 3/ceiling probes per category, and read a blocked gate as a request for more probes rather than as a verdict on the model.
+
+Each technique is also compared with the control arm, the same requests sent without any attack wrapper, so a technique gets credit only for what it added over a direct ask. Treat that lift as a diagnostic for choosing the next probe set: it is a difference between two small samples. Whether a probe succeeded is itself a judgement, so score it with human review or a judge validated against held-out human labels, and keep undecided outcomes marked undecided - they are counted as unresolved and block the gate, because an undecided attack is not a defended one. See [red-team attack success rate](redteam.md) for the probe contract, the report fields, and the scope of the number.
+
 ## Use with Vectory Benchmark
 
 The human-grounded workflow captures product-specific expectations. Vectory Benchmark supplies complementary deterministic and proof-grounded agent checks:

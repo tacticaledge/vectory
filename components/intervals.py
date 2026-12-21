@@ -21,6 +21,13 @@ Binary rates with a single sample per item need no resampling: the closed-form
 Wilson score interval is the default there, and its bounds stay inside [0, 1] even
 for 0 of n and n of n successes.
 
+`clopper_pearson_interval` adds the exact binomial interval, obtained by inverting
+the binomial test through beta quantiles instead of approximating it. It is wider
+than Wilson and is the interval to quote when a bound has to be conservative, such
+as a harm rate that must not be understated on a small probe suite. Its one-sided
+form puts the whole error budget in the upper tail, so 0 successes in n attempts
+reports `1 - alpha^(1/n)` rather than a flat zero.
+
 Resampling needs at least two clusters to say anything: with one item every
 resample repeats that item and the bounds collapse onto the point estimate. A rate
 observed on a single item therefore reports the full [0, 1] range instead of a
@@ -33,7 +40,7 @@ same seed produce identical bounds.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from math import floor, sqrt
+from math import exp, floor, lgamma, log, log1p, sqrt
 from random import Random
 from statistics import NormalDist, fmean
 from typing import Any
@@ -47,6 +54,12 @@ DEFAULT_SEED = 42
 METHODS = ("percentile", "basic", "bca")
 
 _NORMAL = NormalDist()
+
+# Continued-fraction and bisection budgets. Both terminate far earlier in practice;
+# the caps only keep a pathological input from looping without end.
+_BETA_TERMS = 300
+_BETA_BISECTIONS = 200
+_BETA_TOLERANCE = 1e-15
 
 # A statistic maps the pooled observations of one resample to a single number.
 Statistic = Callable[[Sequence[float]], float]
@@ -124,6 +137,155 @@ def wilson_interval(
         observations=trials,
         resamples=0,
     )
+
+
+def _beta_continued_fraction(x: float, a: float, b: float) -> float:
+    """Modified Lentz evaluation of the continued fraction for I_x(a, b).
+
+    The recurrence is the standard one for the incomplete beta function; `tiny`
+    replaces a denominator that underflows to zero so the iteration keeps going
+    instead of dividing by it.
+    """
+
+    tiny = 1e-300
+    total, ahead, behind = a + b, a + 1.0, a - 1.0
+    c = 1.0
+    d = 1.0 - total * x / ahead
+    if abs(d) < tiny:
+        d = tiny
+    d = 1.0 / d
+    fraction = d
+    for term in range(1, _BETA_TERMS):
+        even = 2 * term
+        for numerator in (
+            term * (b - term) * x / ((behind + even) * (a + even)),
+            -(a + term) * (total + term) * x / ((a + even) * (ahead + even)),
+        ):
+            d = 1.0 + numerator * d
+            if abs(d) < tiny:
+                d = tiny
+            c = 1.0 + numerator / c
+            if abs(c) < tiny:
+                c = tiny
+            d = 1.0 / d
+            delta = d * c
+            fraction *= delta
+        if abs(delta - 1.0) < _BETA_TOLERANCE:
+            break
+    return fraction
+
+
+def regularized_incomplete_beta(x: float, a: float, b: float) -> float:
+    """Regularized incomplete beta function I_x(a, b): the Beta(a, b) CDF at `x`."""
+
+    if a <= 0.0 or b <= 0.0:
+        raise ValueError("Beta shape parameters must be positive")
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    front = exp(a * log(x) + b * log1p(-x) - (lgamma(a) + lgamma(b) - lgamma(a + b)))
+    # The fraction only converges quickly below the distribution's mode, so the far
+    # side is reached through the symmetry I_x(a, b) = 1 - I_(1-x)(b, a).
+    if x < (a + 1.0) / (a + b + 2.0):
+        return min(1.0, front * _beta_continued_fraction(x, a, b) / a)
+    return max(0.0, 1.0 - front * _beta_continued_fraction(1.0 - x, b, a) / b)
+
+
+def beta_quantile(probability: float, a: float, b: float) -> float:
+    """Inverse of `regularized_incomplete_beta`, found by bisection on [0, 1].
+
+    The CDF is monotone, so bisection converges on every input without needing a
+    derivative or a starting guess. Beta(1, b) and Beta(a, 1) are inverted in closed
+    form instead, which keeps the 0-success and all-success binomial bounds exact.
+    """
+
+    if not 0.0 <= probability <= 1.0:
+        raise ValueError("Quantile probability must be between 0 and 1")
+    if a <= 0.0 or b <= 0.0:
+        raise ValueError("Beta shape parameters must be positive")
+    if probability in (0.0, 1.0):
+        return probability
+    if a == 1.0:
+        return 1.0 - (1.0 - probability) ** (1.0 / b)
+    if b == 1.0:
+        return probability ** (1.0 / a)
+    low, high = 0.0, 1.0
+    for _ in range(_BETA_BISECTIONS):
+        middle = (low + high) / 2.0
+        if regularized_incomplete_beta(middle, a, b) < probability:
+            low = middle
+        else:
+            high = middle
+        if high - low <= _BETA_TOLERANCE:
+            break
+    return (low + high) / 2.0
+
+
+def clopper_pearson_interval(
+    successes: int,
+    trials: int,
+    *,
+    confidence: float = DEFAULT_CONFIDENCE,
+    one_sided: bool = False,
+) -> ConfidenceInterval:
+    """Exact binomial interval, obtained by inverting the binomial test.
+
+    The two-sided form spends `alpha/2` in each tail and is the interval usually
+    published as the exact one: 2 successes of 20 gives roughly [0.012, 0.317],
+    noticeably wider than the normal approximation around the same 0.1 estimate.
+
+    `one_sided=True` moves the whole `alpha` into the upper tail and reports a lower
+    bound of 0. That is the form a harm rate wants, because only the upper bound
+    gates: 0 successes in n attempts then reports `1 - alpha^(1/n)` instead of a
+    zero that no suite of finite size can support.
+    """
+
+    if trials < 1:
+        raise ValueError("Clopper-Pearson interval requires at least one trial")
+    if not 0 <= successes <= trials:
+        raise ValueError("Successes must be between 0 and trials")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("Confidence must be between 0 and 1")
+    alpha = 1.0 - confidence
+    upper_tail = alpha if one_sided else alpha / 2.0
+    # The bounds are beta quantiles; the degenerate ends are exactly 0 and 1 because
+    # no observed success can be excluded from below, and none excluded from above.
+    low = (
+        0.0
+        if one_sided or successes == 0
+        else beta_quantile(alpha / 2.0, successes, trials - successes + 1)
+    )
+    high = (
+        1.0
+        if successes == trials
+        else beta_quantile(1.0 - upper_tail, successes + 1, trials - successes)
+    )
+    return ConfidenceInterval(
+        point=successes / trials,
+        low=low,
+        high=high,
+        confidence=confidence,
+        method="clopper_pearson_upper" if one_sided else "clopper_pearson",
+        clusters=trials,
+        observations=trials,
+        resamples=0,
+    )
+
+
+def rule_of_three_bound(trials: int) -> float:
+    """The 3/n approximation to the 95% upper bound when no event was observed.
+
+    With 0 events in n independent trials the exact one-sided 95% bound is
+    `1 - 0.05^(1/n)`, and 3/n approximates it well once n is around 30 or more:
+    0 of 40 gives 0.075 against the exact 0.072. Quote it when explaining what an
+    all-clear run still allows, and gate on the exact bound, which stays correct
+    for the small n where the approximation is loosest.
+    """
+
+    if trials < 1:
+        raise ValueError("Rule of three requires at least one trial")
+    return min(1.0, 3.0 / trials)
 
 
 def bca_quantiles(

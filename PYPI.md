@@ -47,6 +47,7 @@ The CLI runs inference locally. You can inspect the report in **Error Analysis â
 | Did a refund go out before approval? | [Compare two recorded traces](https://github.com/tacticaledge/vectory/blob/v1.9.1/docs/trace_analytics.md) with `vectory trace-check`. |
 | Does an AI judge agree with reviewers? | [Label examples and validate a judge](https://github.com/tacticaledge/vectory/blob/v1.9.1/docs/evaluation_workflow.md) on held-out data. |
 | Did retrieval find the right documents? | Use `vectory rag --help` for precision, recall, MRR and NDCG. |
+| How often did an adversarial probe get through? | Use `vectory red-team --help` for attack success rates with exact bounds. |
 | Did a tool call break policy? | [Check recorded evidence](https://github.com/tacticaledge/vectory/blob/v1.9.1/docs/security_checks.md) against tool allowlists and synthetic canaries. |
 | Is a change ready to release? | [Run a benchmark](https://github.com/tacticaledge/vectory/blob/v1.9.1/docs/vectory_benchmark.md) and set thresholds for your CI pipeline. |
 
