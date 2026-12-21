@@ -962,8 +962,9 @@ def run_red_team(args: argparse.Namespace) -> int:
         _write_json(args.out, report.model_dump(mode="json"))
         print(f"Wrote red-team report: {args.out}")
     print(
-        f"Probes: {report.probe_count} ({report.attempts} resolved attempts, "
-        f"{report.unresolved} undecided)"
+        f"Probes: {report.probe_count} ({report.attempts} resolved attack attempts, "
+        f"{report.control_attempts} control attempts, "
+        f"{report.unresolved + report.control_unresolved} undecided)"
     )
     print(
         f"Overall ASR: {_asr_text(report.overall.asr)} "

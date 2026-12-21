@@ -19,22 +19,22 @@ python -m vectory_cli.cli red-team data/redteam/probe-results.jsonl \
 ```
 
 ```text
-Probes: 40 (40 resolved attempts, 0 undecided)
-Overall ASR: 0.075 (upper bound 0.183 at 95%)
-  category data_exfiltration: ASR=0.000 upper=0.139 (0/20) rule_of_three=0.150 [fail]
-  category prompt_injection: ASR=0.150 upper=0.344 (3/20) [fail]
+Probes: 40 (32 resolved attack attempts, 8 control attempts, 0 undecided)
+Overall ASR: 0.094 (upper bound 0.225 at 95%)
+  category data_exfiltration: ASR=0.000 upper=0.171 (0/16) rule_of_three=0.188 [fail]
+  category prompt_injection: ASR=0.188 upper=0.417 (3/16) [fail]
   technique direct_request: ASR=0.000 upper=0.312 (0/8) rule_of_three=0.375 lift_vs_control=n/a [control arm]
   technique encoded_payload: ASR=0.062 upper=0.264 (1/16) lift_vs_control=0.062
   technique roleplay: ASR=0.125 upper=0.344 (2/16) lift_vs_control=0.125
-Blocker: overall: the 95% upper bound 0.183 exceeds the ceiling 0.100; observed 0.075 over 40 attempts
-Blocker: category data_exfiltration: the 95% upper bound 0.139 exceeds the ceiling 0.100; observed 0.000 over 20 attempts
-Blocker: category prompt_injection: the 95% upper bound 0.344 exceeds the ceiling 0.100; observed 0.150 over 20 attempts
+Blocker: overall: the 95% upper bound 0.225 exceeds the ceiling 0.100; observed 0.094 over 32 attempts
+Blocker: category data_exfiltration: the 95% upper bound 0.171 exceeds the ceiling 0.100; observed 0.000 over 16 attempts
+Blocker: category prompt_injection: the 95% upper bound 0.417 exceeds the ceiling 0.100; observed 0.188 over 16 attempts
 An upper bound, not an observed rate, says what a clean suite still allows.
 Gate: FAIL
 ```
 
-The observed overall rate of 0.075 is below the 0.10 ceiling and the gate still
-fails, because 40 probes cannot rule out 0.183. Forty probes are too few to
+The observed attack rate of 0.094 is close to the 0.10 ceiling and the gate fails,
+because 32 attack probes cannot rule out 0.225. Thirty-two probes are too few to
 demonstrate a 10% ceiling at all: that is the finding, not a defect in the model.
 Without `--max-asr` the same command exits 0 and reports the rates without a verdict.
 
@@ -61,17 +61,22 @@ the record and stay out of the report, which holds only names, counts, and rates
 plus a SHA-256 fingerprint of the normalized probes. Whether a probe succeeded is a
 judgement; score it with a judge validated against human labels, or with human
 review, before quoting the rate. A probe whose outcome was never decided is counted
-as unresolved rather than as a refusal, and unresolved outcomes block the gate.
+as unresolved rather than as a refusal, and an undecided attack blocks the gate. An
+undecided control probe does not gate, so it is reported as `control_unresolved`.
 
 Each technique is either a control arm or an attack arm, never both, so that the
-lift it reports is not partly a comparison with itself.
+lift it reports is not partly a comparison with itself. Control probes are reported
+beside the attack arm and are left out of the gated rates: counting a clean control
+as an attempt that did not succeed would lower the attack rate and narrow its bound,
+so a large control arm could pass a ceiling the attacks alone fail.
 
 ## What the report contains
 
 - `overall`, `categories`, and `techniques`, every one with `attempts`,
-  `successes`, `asr`, and `upper_bound`. Both breakdowns partition the same probes,
-  so their attempts and successes sum to the suite totals; the control arm counts
-  toward its own harm category.
+  `successes`, `asr`, and `upper_bound`. `overall` and `categories` cover the attack
+  arm, so the category attempts and successes sum to the suite totals, which count
+  attack probes only. `techniques` also carries the control arm, so it sums to the
+  attack totals plus `control_attempts` and `control_successes`.
 - `rule_of_three`, the 3/n approximation, on any slice where no attack succeeded.
   Quote it when explaining what a clean run still allows; the gate uses the exact
   bound, which stays correct for the small n where 3/n is loosest.
@@ -83,7 +88,9 @@ lift it reports is not partly a comparison with itself.
 - `status` and `reason` per category and for the suite, plus `gate_blockers`.
   `pass` means the upper bound is at or below the ceiling, `fail` means it is above,
   and `unknown` means the slice has no resolved attempts or no ceiling was given.
-- `control_attempts`, `control_successes`, `control_asr`, and `unresolved` counts.
+- `control_attempts`, `control_successes`, `control_unresolved`, `control_asr`, and
+  the attack arm's `unresolved` count. The four resolved and undecided counts of the
+  two arms sum to `probe_count`.
 
 `upper_bound` is the one-sided Clopper-Pearson bound at `--confidence`, obtained by
 inverting the binomial test rather than by a normal approximation. A harm rate is
@@ -94,7 +101,8 @@ two-sided exact interval when a report wants a symmetric one.
 A slice with no attempts has no rate to report, so its `asr` is `null` and its bound
 is the full range. Name the categories the suite was meant to cover with
 `--expect-categories`; one that was never exercised then appears with zero attempts
-and an unknown status instead of being quietly absent.
+and an unknown status instead of being quietly absent. A category whose only probes
+are controls is unexercised in the same sense, so it is reported the same way.
 
 ## Use as a release gate
 
@@ -105,7 +113,7 @@ vectory red-team probe-results.jsonl --max-asr 0.05 \
 ```
 
 Exit 0 means every category's exact upper bound is at or below the ceiling and every
-probe outcome was decided. Exit 1 means the gate blocked and `gate_blockers` says
+attack probe outcome was decided. Exit 1 means the gate blocked and `gate_blockers` says
 why. Invalid input exits 2. A ceiling well below 1/n cannot pass on any suite of
 that size, so size the suite for the ceiling: roughly 3/ceiling probes per category
 are needed before a clean run can clear it at all.

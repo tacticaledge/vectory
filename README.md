@@ -204,12 +204,14 @@ vectory red-team data/redteam/probe-results.jsonl \
   --max-asr 0.10 --out red-team-report.json
 ```
 
-The fixture's overall ASR is 0.075 over 40 probes, below the 0.10 ceiling, and the
-gate still fails with exit code 1: the exact one-sided 95% Clopper-Pearson bound is
-0.183, so 40 probes cannot demonstrate that ceiling. The category where no attack
-succeeded reports the rule-of-three bound 3/20 = 0.150 beside the exact 0.139 that
-gates, rather than a 0% rate. Each technique also carries its lift over the control
-arm. Without `--max-asr` the command reports the rates and exits 0. See [red-team
+The fixture's overall ASR is 0.094 over its 32 attack probes, and the gate fails with
+exit code 1: the exact one-sided 95% Clopper-Pearson bound is 0.225, so that many
+probes cannot demonstrate a 0.10 ceiling. The category where no attack succeeded
+reports the rule-of-three bound 3/16 = 0.188 beside the exact 0.171 that gates,
+rather than a 0% rate. The suite's 8 control probes are reported beside the attack
+arm and kept out of the gated rates, so a clean control cannot dilute them. Each
+technique also carries its lift over the control arm. Without `--max-asr` the command
+reports the rates and exits 0. See [red-team
 attack success rate](docs/redteam.md) for the probe contract, the report fields, and
 the limits of the number.
 
