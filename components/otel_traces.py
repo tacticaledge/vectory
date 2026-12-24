@@ -20,7 +20,7 @@ SPAN_KEYS = ("resourceSpans", "resource_spans", "scopeSpans", "scope_spans",
              "instrumentationLibrarySpans")
 # Fields an OTLP span carries beside its ids, which an evaluation record does not.
 SPAN_FIELDS = ("startTimeUnixNano", "start_time_unix_nano", "endTimeUnixNano",
-               "end_time_unix_nano", "parentSpanId", "parent_span_id", "kind")
+               "end_time_unix_nano")
 
 
 class Turn(NamedTuple):
@@ -262,7 +262,7 @@ def _is_span(payload: Any) -> bool:
     return (isinstance(payload, dict)
             and all(isinstance(value, str) and value.strip() for value in (
                 _field(payload, "spanId", "span_id"), _field(payload, "traceId", "trace_id")))
-            and any(key in payload for key in SPAN_FIELDS))
+            and any(_integer(payload.get(key)) is not None for key in SPAN_FIELDS))
 
 
 def _contains_span(value: Any) -> bool:
@@ -278,7 +278,7 @@ def _contains_span(value: Any) -> bool:
 def is_span_payload(payload: Any) -> bool:
     """True when a payload holds OTLP spans: an export, a nesting level, or one span."""
     if isinstance(payload, list):
-        return bool(payload) and all(is_span_payload(item) for item in payload)
+        return check_span_payloads(payload)
     if not isinstance(payload, dict):
         return False
     for key in SPAN_KEYS:
@@ -316,6 +316,8 @@ def _nodes(entries: list[tuple[dict, dict]]) -> dict[str, dict[str, Any]]:
     for index, (span, resource) in enumerate(entries):
         attributes = _attributes(_field(span, "attributes"))
         span_id = str(_field(span, "spanId", "span_id") or f"span-{index}")
+        if span_id in nodes:
+            raise ValueError("Duplicate OTLP span ID in one trace")
         nodes[span_id] = {
             "span_id": span_id,
             "parent": str(_field(span, "parentSpanId", "parent_span_id") or ""),
@@ -351,6 +353,20 @@ def _tree(nodes: dict[str, dict[str, Any]], retained: set[str]) -> dict[str | No
     children.update({span_id: [] for span_id in retained})
     for span_id in retained:
         nodes[span_id]["genai_parent"] = _genai_parent(nodes, retained, span_id)
+    # A cycle cannot establish containment. Keep its members as independent
+    # roots so their captured times still order them deterministically.
+    done = set()
+    for span_id in retained:
+        chain = {}
+        parent = span_id
+        while parent and parent not in done and parent not in chain:
+            chain[parent] = len(chain)
+            parent = nodes[parent]["genai_parent"]
+        if parent in chain:
+            for member in list(chain)[chain[parent]:]:
+                nodes[member]["genai_parent"] = None
+        done.update(chain)
+    for span_id in retained:
         children[nodes[span_id]["genai_parent"]].append(span_id)
     for siblings in children.values():
         siblings.sort(key=lambda span_id: (nodes[span_id]["start"], nodes[span_id]["index"]))
@@ -456,8 +472,11 @@ def _closing_events(node: dict[str, Any], depth: int, history: list[Turn]) -> li
             "type": "tool_result",
             "id": _label(attributes, "gen_ai.tool.call.id"),
             "output": _decode(attributes.get("gen_ai.tool.call.result")),
-            "success": failure is None,
+            "success": False if failure is not None else None,
         }
+        code = _mapping(node["span"].get("status")).get("code")
+        if not isinstance(code, bool) and code in (1, "1", "OK", "STATUS_CODE_OK"):
+            result["success"] = True
         if failure is not None:
             result["error"] = failure or TOOL_OPERATION
         return [{**result, **_base(node, depth, closing=True)}]
@@ -491,6 +510,7 @@ def _events(nodes: dict[str, dict[str, Any]], children: dict[str | None, list[st
     """
     boundaries: list[tuple[int, str, int, bool]] = []
     ends: list[int] = []
+    starts: list[int] = []
     visited: set[str] = set()
     clock = 0
     for root in order:
@@ -500,8 +520,9 @@ def _events(nodes: dict[str, dict[str, Any]], children: dict[str | None, list[st
             node = nodes[span_id]
             moment = _moment(node, closing)
             if closing:
+                starts.pop()
                 latest = ends.pop()
-                clock = latest if moment is None else moment
+                clock = latest if moment is None else max(latest, moment)
                 if ends:
                     ends[-1] = max(ends[-1], latest, clock)
             else:
@@ -509,6 +530,9 @@ def _events(nodes: dict[str, dict[str, Any]], children: dict[str | None, list[st
                     continue
                 visited.add(span_id)
                 clock = clock if moment is None else moment
+                if starts:
+                    clock = max(clock, starts[-1])
+                starts.append(clock)
                 ends.append(clock)
                 stack.append((span_id, depth, True))
                 stack.extend((child, depth + 1, False) for child in reversed(children[span_id])
@@ -568,9 +592,9 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
     agents = [event for event in events if event.get("role") == "agent"]
     if agents:
         outermost = min(event["depth"] for event in agents)
-        answered = [event for event in agents if event["depth"] == outermost and event.get("content")]
+        answered = [event for event in agents if event["depth"] == outermost]
     else:
-        answered = [event for event in events if "usage" in event and event.get("content")]
+        answered = [event for event in events if "usage" in event]
     metadata = {
         "source": "opentelemetry",
         "span_count": len(retained),
@@ -582,7 +606,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
         "trace_id": trace_id,
         "model": _shared(attributes, "gen_ai.response.model", "gen_ai.request.model"),
         "input": asked[0]["content"] if asked else None,
-        "output": answered[-1]["content"] if answered else None,
+        "output": (answered[-1]["content"] or None) if answered else None,
         "events": events,
         "usage": _totals(events),
         "metadata": {key: value for key, value in metadata.items() if value is not None},

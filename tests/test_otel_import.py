@@ -70,7 +70,7 @@ def test_nested_gen_ai_spans_convert_to_ordered_events():
 
 
 def test_tool_spans_keep_name_call_id_arguments_and_result():
-    call = span("b1", name="execute_tool issue_refund", **{
+    call = span("b1", status={"code": 1}, name="execute_tool issue_refund", **{
         "gen_ai.operation.name": "execute_tool",
         "gen_ai.tool.name": "issue_refund",
         "gen_ai.tool.call.id": "call_19",
@@ -595,6 +595,36 @@ def test_untimed_close_follows_longest_descendant():
     events = convert_otel_spans([parent, *tools])[0]["events"]
     assert [event["span_id"] for event in events] == ["slow", "fast", "fast", "slow", "agent"]
     assert events[-1]["timestamp"] is None
+
+
+def test_nested_mixed_rows_are_rejected_and_dataset_kind_is_not_span_evidence():
+    from components.document_loader import load_json
+
+    row = {"span_id": "s", "trace_id": TRACE_ID, "kind": "evaluation", "input": "hello"}
+    assert list(load_json(json.dumps([row]).encode())["input"]) == ["hello"]
+    with pytest.raises(ValueError, match="mixes OTLP"):
+        load_json(json.dumps([[span("s"), row]]).encode())
+    with pytest.raises(ValueError, match="Duplicate OTLP"):
+        convert_otel_spans([span("a"), span("a")])
+
+
+def test_unset_status_and_skewed_parent_times_preserve_captured_evidence():
+    tool = span("tool", start=2, end=10, **{"gen_ai.operation.name": "execute_tool"})
+    child = span("child", parent="tool", start=1, end=12, **{
+        "gen_ai.operation.name": "chat", "gen_ai.input.messages": messages("user", "Hello"),
+        "gen_ai.output.messages": messages("assistant", "Hi"),
+    })
+    events = convert_otel_spans([tool, child])[0]["events"]
+    assert [e["span_id"] for e in events] == ["tool", "child", "child", "tool"]
+    assert events[-1]["success"] is None
+
+
+@pytest.mark.parametrize("operation", ["invoke_agent", "chat"])
+def test_uncaptured_last_answer_does_not_reuse_an_earlier_one(operation):
+    first = span("one", start=1, end=2, **{"gen_ai.operation.name": operation,
+                                           "gen_ai.output.messages": messages("assistant", "Earlier")})
+    last = span("two", start=3, end=4, **{"gen_ai.operation.name": operation})
+    assert convert_otel_spans([first, last])[0]["output"] is None
 
 
 if __name__ == "__main__":
