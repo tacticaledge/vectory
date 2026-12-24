@@ -1,0 +1,441 @@
+"""Convert OpenTelemetry GenAI spans into reviewable Vectory trace records.
+
+Spans are evidence, never instructions. Nothing in an export can declare a trace
+complete, and a call that reported no token usage stays unknown instead of zero.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+# Semantic conventions: https://opentelemetry.io/docs/specs/semconv/gen-ai/
+GENAI_PREFIX = "gen_ai."
+TOOL_OPERATION = "execute_tool"
+AGENT_OPERATIONS = ("invoke_agent", "create_agent")
+
+
+def _integer(value: Any) -> int | None:
+    """Read an OTLP integer, which proto JSON encodes as a decimal string."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _any_value(value: Any) -> Any:
+    """Decode one OTLP AnyValue. Opaque bytes decode as None rather than as text."""
+    if not isinstance(value, dict):
+        return value
+    for key in ("stringValue", "string_value", "doubleValue", "double_value", "boolValue", "bool_value"):
+        if key in value:
+            return value[key]
+    for key in ("intValue", "int_value"):
+        if key in value:
+            return _integer(value[key])
+    for key in ("arrayValue", "array_value"):
+        if key in value:
+            return [_any_value(item) for item in (value[key] or {}).get("values") or []]
+    for key in ("kvlistValue", "kvlist_value"):
+        if key in value:
+            return _attributes((value[key] or {}).get("values"))
+    if "bytesValue" in value or "bytes_value" in value:
+        return None
+    return value
+
+
+def _attributes(raw: Any) -> dict[str, Any]:
+    """Decode an attribute list, also accepting an already flattened mapping."""
+    if isinstance(raw, dict):
+        return {str(key): _any_value(item) for key, item in raw.items()}
+    attributes: dict[str, Any] = {}
+    for item in raw or []:
+        if isinstance(item, dict) and isinstance(item.get("key"), str):
+            attributes[item["key"]] = _any_value(item.get("value"))
+    return attributes
+
+
+def _field(source: dict, *names: str) -> Any:
+    for name in names:
+        value = source.get(name)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _first(attributes: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = attributes.get(key)
+        if value not in (None, "", [], {}):
+            return value
+    return None
+
+
+def _label(source: dict[str, Any], *keys: str) -> str | None:
+    value = _first(source, *keys)
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _decode(value: Any) -> Any:
+    """Parse a JSON-encoded attribute, keeping the raw string when it is not JSON."""
+    if isinstance(value, str) and value.strip()[:1] in ("[", "{"):
+        try:
+            return json.loads(value.strip())
+        except json.JSONDecodeError:
+            return value
+    return value
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+    return str(value)
+
+
+def _message_text(message: dict[str, Any]) -> str:
+    """Join the parts of one captured message, keeping non-text parts as JSON."""
+    parts = message.get("parts")
+    if parts is None:
+        return _as_text(_field(message, "content", "text", "message"))
+    if not isinstance(parts, list):
+        parts = [parts]
+    chunks = []
+    for part in parts:
+        if isinstance(part, dict) and str(part.get("type") or "").strip().casefold() == "text":
+            chunks.append(_as_text(part.get("content")))
+        else:
+            chunks.append(_as_text(part))
+    return "\n".join(chunk for chunk in chunks if chunk)
+
+
+def _messages(value: Any) -> list[dict[str, str]]:
+    """Normalize captured GenAI messages into ordered role and text pairs."""
+    value = _decode(value)
+    if isinstance(value, dict):
+        value = [value]
+    if not isinstance(value, list):
+        text = _as_text(value)
+        return [{"role": "unknown", "content": text}] if text else []
+    messages = []
+    for item in value:
+        role = item.get("role") if isinstance(item, dict) else None
+        content = _message_text(item) if isinstance(item, dict) else _as_text(item)
+        if content:
+            messages.append({
+                "role": role.strip().casefold() if isinstance(role, str) and role.strip() else "unknown",
+                "content": content,
+            })
+    return messages
+
+
+def _usage(attributes: dict[str, Any]) -> dict[str, int] | None:
+    """Billed tokens for one call, or None when the span did not report them.
+
+    A span that reported one side only counts as unreported, because half a call
+    would otherwise read as a complete total.
+    """
+    input_tokens = _integer(_first(attributes, "gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens"))
+    output_tokens = _integer(_first(attributes, "gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens"))
+    if input_tokens is None or output_tokens is None:
+        return None
+    return {"input_tokens": input_tokens, "output_tokens": output_tokens}
+
+
+def _timestamp(value: Any) -> str | None:
+    nanos = _integer(value)
+    if nanos is None or nanos < 0:
+        return None
+    seconds, remainder = divmod(nanos, 1_000_000_000)
+    try:
+        moment = datetime.fromtimestamp(seconds, timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        return None
+    return moment.replace(microsecond=remainder // 1000).isoformat().replace("+00:00", "Z")
+
+
+def _operation(attributes: dict[str, Any]) -> str | None:
+    """Resolve the GenAI operation, inferring it from the attributes that are present."""
+    operation = attributes.get("gen_ai.operation.name")
+    if isinstance(operation, str) and operation.strip():
+        return operation.strip().casefold()
+    if not any(key.startswith(GENAI_PREFIX) for key in attributes):
+        return None
+    if _first(attributes, "gen_ai.tool.name", "gen_ai.tool.call.id"):
+        return TOOL_OPERATION
+    if _first(attributes, "gen_ai.agent.name", "gen_ai.agent.id"):
+        return "invoke_agent"
+    return "chat"
+
+
+def _failure(node: dict[str, Any]) -> str | None:
+    """Describe a failed span, as an empty string when it carried no error message."""
+    status = node["span"].get("status")
+    status = status if isinstance(status, dict) else {}
+    if _field(status, "code") not in (2, "2", "ERROR", "STATUS_CODE_ERROR"):
+        return None
+    return _as_text(_field(status, "message") or node["attributes"].get("error.type"))
+
+
+def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
+    """Yield (span, resource attributes) pairs from OTLP JSON at any nesting depth."""
+    if isinstance(payload, list):
+        for item in payload:
+            yield from _iter_spans(item, resource)
+        return
+    if not isinstance(payload, dict):
+        return
+    for key in ("resourceSpans", "resource_spans"):
+        if key in payload:
+            for entry in payload[key] or []:
+                attributes = _attributes((entry.get("resource") or {}).get("attributes")) if isinstance(entry, dict) else {}
+                yield from _iter_spans(entry, attributes)
+            return
+    for key in ("scopeSpans", "scope_spans", "instrumentationLibrarySpans"):
+        if key in payload:
+            for entry in payload[key] or []:
+                yield from _iter_spans(entry, resource)
+            return
+    if "spans" in payload:
+        for span in payload["spans"] or []:
+            if isinstance(span, dict):
+                yield span, resource or {}
+        return
+    if _field(payload, "spanId", "span_id"):
+        yield payload, resource or {}
+
+
+def _nodes(entries: list[tuple[dict, dict]]) -> dict[str, dict[str, Any]]:
+    nodes = {}
+    for index, (span, resource) in enumerate(entries):
+        attributes = _attributes(_field(span, "attributes"))
+        span_id = str(_field(span, "spanId", "span_id") or f"span-{index}")
+        nodes[span_id] = {
+            "span_id": span_id,
+            "parent": str(_field(span, "parentSpanId", "parent_span_id") or ""),
+            "span": span,
+            "resource": resource,
+            "attributes": attributes,
+            "operation": _operation(attributes),
+            "start": _integer(_field(span, "startTimeUnixNano", "start_time_unix_nano")) or 0,
+            "index": index,
+        }
+    return nodes
+
+
+def _genai_parent(nodes: dict[str, dict[str, Any]], retained: set[str], span_id: str) -> str | None:
+    """Find the nearest ancestor that carries GenAI attributes.
+
+    An uninstrumented HTTP or database span between two GenAI spans must not hide
+    the nesting the agent actually produced.
+    """
+    seen = {span_id}
+    parent = nodes[span_id]["parent"]
+    while parent in nodes and parent not in seen:
+        if parent in retained:
+            return parent
+        seen.add(parent)
+        parent = nodes[parent]["parent"]
+    return None
+
+
+def _tree(nodes: dict[str, dict[str, Any]], retained: set[str]) -> dict[str | None, list[str]]:
+    """Group the retained spans under their nearest GenAI ancestor, earliest start first."""
+    children: dict[str | None, list[str]] = {None: []}
+    children.update({span_id: [] for span_id in retained})
+    for span_id in retained:
+        nodes[span_id]["genai_parent"] = _genai_parent(nodes, retained, span_id)
+        children[nodes[span_id]["genai_parent"]].append(span_id)
+    for siblings in children.values():
+        siblings.sort(key=lambda span_id: (nodes[span_id]["start"], nodes[span_id]["index"]))
+    return children
+
+
+def _base(node: dict[str, Any], depth: int, closing: bool = False) -> dict[str, Any]:
+    """Span placement shared by every event, timed at the span start or at its end."""
+    span = node["span"]
+    moment = _field(span, "endTimeUnixNano", "end_time_unix_nano") if closing else None
+    return {
+        "span_id": node["span_id"],
+        "parent_span_id": node["genai_parent"],
+        "depth": depth,
+        "timestamp": _timestamp(moment or _field(span, "startTimeUnixNano", "start_time_unix_nano")),
+    }
+
+
+def _opening_events(node: dict[str, Any], depth: int, seen: set[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Events recorded when a span opens: a tool call, or the messages of one call."""
+    attributes = node["attributes"]
+    operation = node["operation"]
+    span_name = _label(node["span"], "name")
+    if operation == TOOL_OPERATION:
+        call = {
+            "type": "tool_call",
+            "name": _label(attributes, "gen_ai.tool.name") or span_name,
+            "id": _label(attributes, "gen_ai.tool.call.id"),
+            "input": _decode(attributes.get("gen_ai.tool.call.arguments")),
+        }
+        return [{**call, **_base(node, depth)}]
+    events = []
+    for message in _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt")):
+        key = (message["role"], message["content"])
+        if key in seen:
+            # A later call replays the history of an earlier one; record each turn once.
+            continue
+        seen.add(key)
+        events.append({"type": "message", "role": message["role"], "content": message["content"],
+                       **_base(node, depth)})
+    outputs = _messages(_first(attributes, "gen_ai.output.messages", "gen_ai.completion"))
+    content = "\n".join(message["content"] for message in outputs)
+    if operation in AGENT_OPERATIONS:
+        role, name, call = "agent", _label(attributes, "gen_ai.agent.name") or span_name, {}
+    else:
+        role = outputs[0]["role"] if outputs and outputs[0]["role"] != "unknown" else "assistant"
+        name = span_name
+        # Keep usage even when it is None: an unreported call stays unknown, never zero.
+        call = {"model": _label(attributes, "gen_ai.response.model", "gen_ai.request.model"),
+                "usage": _usage(attributes)}
+    seen.add((role, content))
+    failure = _failure(node)
+    events.append({"type": "message", "role": role, "name": name, "content": content, **call,
+                   **({"success": False, "error": failure or operation} if failure is not None else {}),
+                   **_base(node, depth)})
+    return events
+
+
+def _closing_events(node: dict[str, Any], depth: int) -> list[dict[str, Any]]:
+    """The tool result, recorded after the nested spans the tool itself produced."""
+    attributes = node["attributes"]
+    failure = _failure(node)
+    result = {
+        "type": "tool_result",
+        "id": _label(attributes, "gen_ai.tool.call.id"),
+        "output": _decode(attributes.get("gen_ai.tool.call.result")),
+        "success": failure is None,
+    }
+    if failure is not None:
+        result["error"] = failure or TOOL_OPERATION
+    return [{**result, **_base(node, depth, closing=True)}]
+
+
+def _events(nodes: dict[str, dict[str, Any]], children: dict[str | None, list[str]],
+            order: list[str]) -> list[dict[str, Any]]:
+    """Walk the span tree depth first, so nested work sits between a call and its result.
+
+    ``order`` lists the roots first and then every retained span, so a malformed
+    export whose parent references form a cycle still reports each of its spans once.
+    """
+    events: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    visited: set[str] = set()
+    for root in order:
+        stack = [(root, 0, False)]
+        while stack:
+            span_id, depth, closing = stack.pop()
+            node = nodes[span_id]
+            if closing:
+                events.extend(_closing_events(node, depth))
+                continue
+            if span_id in visited:
+                continue
+            visited.add(span_id)
+            events.extend(_opening_events(node, depth, seen))
+            if node["operation"] == TOOL_OPERATION:
+                stack.append((span_id, depth, True))
+            stack.extend((child, depth + 1, False) for child in reversed(children[span_id])
+                         if child not in visited)
+    return events
+
+
+def _totals(events: list[dict[str, Any]]) -> dict[str, int] | None:
+    """Sum reported token usage, or None when no model call reported any.
+
+    A positive ``calls_without_usage`` makes the totals a lower bound, so a partly
+    instrumented trace is never read as a complete cost.
+    """
+    calls = [event for event in events if "usage" in event]
+    reported = [event["usage"] for event in calls if event["usage"]]
+    if not reported:
+        return None
+    return {
+        "input_tokens": sum(usage["input_tokens"] for usage in reported),
+        "output_tokens": sum(usage["output_tokens"] for usage in reported),
+        "calls_with_usage": len(reported),
+        "calls_without_usage": len(calls) - len(reported),
+    }
+
+
+def _shared(attributes: list[dict[str, Any]], *keys: str) -> str | None:
+    """The first value any span in the trace reported for a trace-level label."""
+    return next((label for item in attributes if (label := _label(item, *keys))), None)
+
+
+def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] | None:
+    nodes = _nodes(entries)
+    retained = {span_id for span_id, node in nodes.items() if node["operation"]}
+    if not retained:
+        return None
+    children = _tree(nodes, retained)
+    ranked = sorted(retained, key=lambda span_id: (nodes[span_id]["start"], nodes[span_id]["index"]))
+    events = _events(nodes, children, children[None] + ranked)
+    attributes = [nodes[span_id]["attributes"] for span_id in retained]
+    resource = next((nodes[span_id]["resource"] for span_id in retained if nodes[span_id]["resource"]), {})
+    asked = [event for event in events if event.get("role") == "user" and event["content"]]
+    answered = [event for event in events if "usage" in event and event["content"]]
+    metadata = {
+        "source": "opentelemetry",
+        "span_count": len(retained),
+        "service": _label(resource, "service.name"),
+        "provider": _shared(attributes, "gen_ai.provider.name", "gen_ai.system"),
+        "conversation_id": _shared(attributes, "gen_ai.conversation.id"),
+    }
+    return {
+        "trace_id": trace_id,
+        "model": _shared(attributes, "gen_ai.response.model", "gen_ai.request.model"),
+        "input": asked[0]["content"] if asked else None,
+        "output": answered[-1]["content"] if answered else None,
+        "events": events,
+        "usage": _totals(events),
+        "metadata": {key: value for key, value in metadata.items() if value is not None},
+    }
+
+
+def convert_otel_spans(payload: Any) -> list[dict[str, Any]]:
+    """Convert OTLP JSON spans carrying GenAI attributes into Vectory trace records.
+
+    One record per trace id, in the order the traces first appear. Spans without
+    GenAI attributes are dropped, and the records deliberately omit ``complete``:
+    only a trusted exporter can state that a decision history was captured whole.
+    """
+    traces: dict[str, list[tuple[dict, dict]]] = {}
+    for span, resource in _iter_spans(payload):
+        trace_id = _field(span, "traceId", "trace_id")
+        if not isinstance(trace_id, str) or not trace_id.strip():
+            continue
+        traces.setdefault(trace_id.strip().casefold(), []).append((span, resource))
+    records = (_record(trace_id, entries) for trace_id, entries in traces.items())
+    return [record for record in records if record]
+
+
+def summarize_import(records: list[dict[str, Any]]) -> dict[str, int]:
+    """Count what was converted, including the model calls that reported no usage."""
+    events = [event for record in records for event in record["events"]]
+    return {
+        "traces": len(records),
+        "events": len(events),
+        "model_calls": sum("usage" in event for event in events),
+        "tool_calls": sum(event["type"] == "tool_call" for event in events),
+        "calls_without_usage": sum("usage" in event and event["usage"] is None for event in events),
+    }

@@ -1,0 +1,50 @@
+"""Offline importer that turns OpenTelemetry GenAI spans into Vectory trace records."""
+
+import json
+from pathlib import Path
+
+from components.otel_traces import convert_otel_spans, summarize_import
+
+
+def register(subparsers):
+    parser = subparsers.add_parser(
+        "trace-import", help="Convert OpenTelemetry GenAI spans into reviewable Vectory traces."
+    )
+    parser.add_argument("input", type=Path, help="OTLP JSON span export, or JSONL with one OTLP payload per line.")
+    parser.add_argument("--out", type=Path, help="Write the converted trace records as JSONL instead of stdout.")
+    parser.set_defaults(func=run)
+
+
+def _payload(path: Path):
+    text = path.read_text(encoding="utf-8-sig")
+    if path.suffix.casefold() != ".jsonl":
+        return json.loads(text)
+    payloads = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            payloads.append(json.loads(line))
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Invalid JSON on line {line_no}") from error
+    return payloads
+
+
+def run(args):
+    if args.out and args.out.resolve() == args.input.resolve():
+        raise ValueError("The converted traces must be written to a different path")
+    records = convert_otel_spans(_payload(args.input))
+    if not records:
+        raise ValueError("No spans with gen_ai attributes were found in the export")
+    lines = "".join(json.dumps(record) + "\n" for record in records)
+    if not args.out:
+        print(lines, end="")
+        return 0
+    args.out.write_text(lines, encoding="utf-8")
+    counts = summarize_import(records)
+    print(f"Converted {counts['traces']} trace(s) into {counts['events']} event(s): {args.out}")
+    print(f"{counts['model_calls']} model call(s) and {counts['tool_calls']} tool call(s).")
+    if counts["calls_without_usage"]:
+        print(f"{counts['calls_without_usage']} model call(s) reported no token usage, which stays unknown.")
+    print("Converted traces carry no completeness claim; review them with vectory discover.")
+    return 0

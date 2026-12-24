@@ -15,6 +15,12 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
    Ask the principal domain expert to review `samples.json` in the Vectory app, record binary verdicts and detailed critiques in `annotations.json`, and accept a taxonomy in `taxonomy.json`. Never invent or silently substitute human annotations.
 
+   If the evidence is an OpenTelemetry span export rather than records, convert it first:
+
+   `vectory trace-import OTLP_JSON --out traces.jsonl`
+
+   Spans following the GenAI semantic conventions become ordered trace records: one message event per captured turn carrying the call's `model` and `usage`, a `tool_call` and `tool_result` pair around each `execute_tool` span with the tool name, call id, arguments and result, and `span_id`, `parent_span_id` and `depth` on every event so the span nesting survives the flat list. Spans without `gen_ai` attributes are dropped and their instrumented descendants keep the nearest enclosing GenAI span as their parent. A call that reported neither token count, or only one of them, keeps `usage` null, and the record totals only the calls that reported both beside `calls_without_usage`, so quote those totals as a lower bound and never read a missing count as zero. Converted traces assert no completeness: sampling, dropped spans and disabled content capture mean the export is not a whole decision history, so do not pass them to `vectory trace-check` or call them a complete log.
+
 2. Fix obvious product errors revealed by review. Repeat the review until pervasive errors stabilize.
 
 3. If several annotators labeled the same records, check that they share one standard before the labels are treated as ground truth:
@@ -107,6 +113,7 @@ exporter's completeness declaration outside agent control. See
 
 - Diverse cluster representatives and related-example suggestions are for discovery, never prevalence estimates.
 - Inspect complete traces when available, including tool calls, results, and final outputs.
+- Treat an imported span export as partial evidence: it carries no completeness or approval claim, and an unreported token count stays unknown rather than zero.
 - Keep raw evidence, expert critiques, accepted taxonomy, evaluator definitions, and validation reports inspectable.
 - Use expert critiques as judge examples; they must be specific enough for a new teammate to understand the verdict.
 - Report multi-annotator reliability as a chance-corrected kappa with its band and the number of records behind it, never as raw percent agreement alone, and revise the rubric instead of averaging over annotators who disagree.

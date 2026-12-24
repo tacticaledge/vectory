@@ -30,3 +30,26 @@ vectory trace-check candidate.jsonl --require-cases refund-cases.jsonl --out can
 ```
 
 Run this command after each export in your scheduler or CI. Alert on any nonzero exit. Exit 1 covers failed or unknown checks, missing cases, mismatched arguments, explicit tool errors or no applicable passing calls. Invalid input or usage exits 2. The question filters report rows only. Counts cover all traces in the input, including those without a matching call. Supported question topics include early calls, changed scope, errors, retries, unknowns and revocations. Inspect the resolved filter in the report. This is a local vocabulary filter with no remote inference.
+
+## Import OpenTelemetry GenAI spans
+
+If your agent is already instrumented with the [OpenTelemetry GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/), convert an OTLP JSON export into reviewable trace records offline. No span is sent anywhere, no model is called and no tool is executed.
+
+```sh
+vectory trace-import data/trace_analytics/otel-genai-spans.json --out traces.jsonl
+vectory discover traces.jsonl --workspace review
+```
+
+[The synthetic export](../data/trace_analytics/otel-genai-spans.json) nests a chat call, a tool call and a follow-up call under one agent span, hides the follow-up behind an uninstrumented HTTP span, and leaves the follow-up's token usage unreported.
+
+The input is an OTLP JSON file, a list of spans, or a JSONL file with one OTLP payload per line. Without `--out` the records print to stdout for piping. Uploading an OTLP JSON export under Dataset in the app runs the same conversion and shows one trace per row. Each `gen_ai.operation.name` maps to events a reviewer can read in order:
+
+- `chat`, `generate_content`, `text_completion` and `embeddings` become one message event per captured turn plus the model's own reply, carrying `model` and `usage`. A turn the next call replays is recorded once.
+- `execute_tool` becomes a `tool_call` with the tool name, `gen_ai.tool.call.id` as `id` and the arguments as `input`, then a `tool_result` with the result as `output`. Spans nested inside the tool sit between the two, so the call, its nested work and its result read in order.
+- `invoke_agent` and `create_agent` become an agent message event named after the agent, which is the parent of the work it drove.
+
+Each record carries `trace_id`, the `model` the spans reported, the first user message as `input`, the last model reply as `output`, the ordered `events`, the `usage` totals and a `metadata` block with the service name, provider, conversation id and the number of GenAI spans imported. Every event keeps `span_id`, `parent_span_id` and `depth`, so nesting survives the flat event list. Spans without `gen_ai` attributes, such as HTTP or database spans, are dropped, and their instrumented descendants are attached to the nearest enclosing GenAI span instead of becoming roots. Message parts other than text, including tool calls recorded inside a reply, are kept as compact JSON rather than dropped. Captured content only exists when your instrumentation opted into it; otherwise the events keep the structure and leave the text empty.
+
+A call that reported neither `gen_ai.usage.input_tokens` nor `gen_ai.usage.output_tokens`, or only one of them, keeps `"usage": null` rather than a zero. The record's `usage` totals only the calls that reported both and states `calls_without_usage`, so a partly instrumented trace is read as a lower bound instead of a complete cost. A trace in which no call reported usage has `"usage": null`.
+
+Converted records are evidence for discovery and review. They omit `complete`, carry no approval object and use the canonical `name`, `input` and `output` event fields rather than the approval audit's shape, so `vectory trace-check` leaves them unresolved. Sampling, dropped spans and disabled content capture mean a span export is not by itself a complete decision history; add the exporter's completeness declaration and verified approvals from your application before gating a release on them. Treat the converted traces as potentially sensitive, since they can contain prompt and tool content.

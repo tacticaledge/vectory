@@ -69,6 +69,14 @@ def load_json(content: bytes) -> pd.DataFrame:
 
     # Regular JSON
     data = json.loads(text)
+    if isinstance(data, dict) and ("resourceSpans" in data or "resource_spans" in data):
+        # An OTLP span export becomes one row per trace, not one row per resource.
+        from .otel_traces import convert_otel_spans
+
+        records = convert_otel_spans(data)
+        if not records:
+            raise ValueError("OTLP export contains no spans with gen_ai attributes")
+        return pd.DataFrame(records)
     if isinstance(data, list):
         return pd.DataFrame(data)
     elif isinstance(data, dict):
