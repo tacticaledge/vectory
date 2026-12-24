@@ -27,6 +27,9 @@ than Wilson and is the interval to quote when a bound has to be conservative, su
 as a harm rate that must not be understated on a small probe suite. Its one-sided
 form puts the whole error budget in the upper tail, so 0 successes in n attempts
 reports `1 - alpha^(1/n)` rather than a flat zero.
+An estimate that already carries a standard error, such as a fitted regression
+coefficient, needs no resampling either: `wald_interval` wraps it in the matching
+normal-approximation bounds so model-based and resampled numbers read alike.
 
 Resampling needs at least two clusters to say anything: with one item every
 resample repeats that item and the bounds collapse onto the point estimate. A rate
@@ -41,7 +44,7 @@ the same seed produce identical bounds.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from math import floor, sqrt
+from math import floor, isfinite, sqrt
 from random import Random
 from statistics import NormalDist, fmean
 from typing import Any
@@ -210,6 +213,41 @@ def clopper_pearson_interval(
         method="clopper_pearson_upper" if one_sided else "clopper_pearson",
         clusters=trials,
         observations=trials,
+        resamples=0,
+    )
+
+
+def wald_interval(
+    point: float,
+    standard_error: float,
+    *,
+    confidence: float = DEFAULT_CONFIDENCE,
+    method: str = "wald",
+    clusters: int,
+    observations: int,
+) -> ConfidenceInterval:
+    """Normal-approximation interval around an estimate with a known standard error.
+
+    Used where a model supplies the standard error directly, such as a fitted
+    regression coefficient. The bounds are symmetric and unbounded, so a caller
+    reporting a rate clips them to [0, 1] itself.
+
+    `method` names the standard error behind the bounds, so a caller that can
+    cluster its standard error only sometimes says which one it reported rather
+    than leaving a model-based bound to read as a clustered one.
+    """
+
+    if not isfinite(point) or not isfinite(standard_error) or standard_error < 0.0:
+        raise ValueError("Wald interval requires a finite estimate and a non-negative error")
+    half_width = _two_sided_z(confidence) * standard_error
+    return ConfidenceInterval(
+        point=point,
+        low=point - half_width,
+        high=point + half_width,
+        confidence=confidence,
+        method=method,
+        clusters=clusters,
+        observations=observations,
         resamples=0,
     )
 

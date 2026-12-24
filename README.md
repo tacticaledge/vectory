@@ -16,6 +16,7 @@ The Python package includes a CLI and a local Streamlit interface. Run `vectory 
 
 - **📊 Dataset Management** - Upload JSON, CSV, or PDF files. Automatic column detection and mapping.
 - **🤖 LLM-as-Judge** - Run critique-first binary judges by default, score weighted checklist rubrics per criterion, import promoted failure-mode evaluators, and retain exploratory 1–5 scoring for compatibility. Optionally record a probability-weighted score beside each verdict to separate tied items. Each run records per-row token usage and list-price cost, including cache reads and reasoning tokens.
+- **⚖️ Length-Controlled Win Rates** - Aggregate recorded pairwise judge preferences into win rates that hold response length fixed, with the fitted length bias, its 95% interval, and how much of each raw margin was verbosity.
 - **📏 Rule-Based Metrics** - Calculate BLEU, ROUGE, exact match, Levenshtein similarity, and regex patterns.
 - **🔍 Error Analysis** - Review diverse trace samples, capture expert Pass/Fail critiques, discover failure modes, find related examples, and promote focused evaluators.
 - **🔎 RAG Metrics** - Score retrieval rankings with precision@k, recall@k, MRR, and NDCG@k from the app or `vectory rag`, plus context relevance, faithfulness, and answer completeness.
@@ -151,6 +152,15 @@ Standard error: clustered=0.1421, row-level=0.1153, design effect=1.52
 The dataset path is read from your working directory; the output above comes from the example run outcomes a source checkout ships at `data/example_paired_runs.jsonl`.
 
 The comparison pairs the runs item by item, so it reports the mean per-item difference with a 95% bootstrap interval, an exact paired sign test p-value over the items the two runs disagree on, an item-level clustered standard error that accounts for repeated runs of the same item, and how many paired items a target effect would need. Repeated runs of one item count as one paired observation throughout, so repetition sharpens that item's estimate without passing for extra independent evidence.
+When a pairwise judge picked between two responses, report the win rate with response length held fixed instead of the raw one:
+
+```bash
+vectory win-rate data/pairwise/example_comparisons.jsonl \
+  --item-column item_id \
+  --out win-rate.json
+```
+
+Vectory fits one intercept per candidate system plus a shared length coefficient, then reports the win rate the model expects between equal-length responses. The output names the raw win rate, the length-controlled win rate with its 95% interval, and the difference between them, so a margin that was really verbosity is visible rather than implied.
 
 See the [human-grounded evaluation workflow](docs/evaluation_workflow.md) for the app flow, artifact schema, validation metrics, and CI behavior.
 
@@ -577,6 +587,7 @@ vectory/
 │       ├── calibration.py   # Probability-weighted verdict scores
 │       ├── rubric.py        # Checklist rubric scoring
 │       ├── rag_metrics.py   # Retrieval ranking and RAG metrics
+│       ├── pairwise.py      # Length-controlled pairwise win rates
 │       └── metrics.py
 ├── tests/                    # Test suite
 └── data/                     # Sample datasets
