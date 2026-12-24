@@ -449,10 +449,9 @@ def length_controlled_win_rate(
 
     raw_win_rate = sum(targets) / rows
     controlled_win_rate = controlled_total / rows
-    items = {record.item_id for record in records if record.item_id is not None}
     return LengthControlledReport(
         comparisons=rows,
-        items=len(items) or None,
+        items=len(clusters) if identified else None,
         ties=sum(1 for target in targets if target == 0.5),
         raw_win_rate=raw_win_rate,
         length_controlled_win_rate=controlled_win_rate,
