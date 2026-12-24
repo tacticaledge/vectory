@@ -548,6 +548,8 @@ def test_empty_reserved_column_and_invalid_container(key):
 
     row = {"input": "hello", "output": "hi", key: []}
     assert list(load_json(json.dumps([row]).encode())["input"]) == ["hello"]
+    row[key] = [{"spans": ["not an OTLP span"]}]
+    assert list(load_json(json.dumps([row]).encode())["output"]) == ["hi"]
     with pytest.raises(ValueError, match=key):
         convert_otel_spans({key: 5})
     with pytest.raises(ValueError, match=key):

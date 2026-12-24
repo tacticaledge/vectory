@@ -265,6 +265,16 @@ def _is_span(payload: Any) -> bool:
             and any(key in payload for key in SPAN_FIELDS))
 
 
+def _contains_span(value: Any) -> bool:
+    """Look through OTLP levels only, never arbitrary fields of an evaluation row."""
+    if isinstance(value, list):
+        return any(_contains_span(entry) for entry in value)
+    return isinstance(value, dict) and (
+        _is_span(value) or any(_contains_span(value[key]) for key in (*SPAN_KEYS, "spans")
+                               if key in value)
+    )
+
+
 def is_span_payload(payload: Any) -> bool:
     """True when a payload holds OTLP spans: an export, a nesting level, or one span."""
     if isinstance(payload, list):
@@ -278,15 +288,11 @@ def is_span_payload(payload: Any) -> bool:
             if len(payload) == 1:
                 _entries(payload, key)
                 return True
-            entries = payload[key]
-            return isinstance(entries, list) and any(
-                isinstance(entry, dict) and any(
-                    isinstance(entry.get(child), list) and entry[child]
-                    for child in (*SPAN_KEYS, "spans")
-                ) for entry in entries
-            )
+            return _contains_span(payload[key])
     spans = payload.get("spans")
-    if isinstance(spans, list) and spans and all(_is_span(span) for span in spans):
+    if isinstance(spans, list) and any(_is_span(span) for span in spans):
+        if not all(_is_span(span) for span in spans):
+            raise ValueError("Invalid OTLP span in spans array")
         return True
     return _is_span(payload)
 
