@@ -47,7 +47,8 @@ def run(args):
     # Reject a file that mixes span payloads with ordinary records before anything is
     # written, the same rule the Dataset upload applies, since converting it would
     # drop the ordinary records without saying so.
-    check_span_payloads(payload if isinstance(payload, list) else [payload])
+    if not check_span_payloads(payload if isinstance(payload, list) else [payload]):
+        raise ValueError("Expected an OTLP span export with trace and span IDs and span fields")
     records = convert_otel_spans(payload)
     if not records:
         raise ValueError("No spans with gen_ai attributes were found in the export")

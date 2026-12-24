@@ -129,10 +129,11 @@ def test_missing_token_usage_stays_unknown():
 
 
 def test_replayed_history_is_recorded_once_per_turn():
-    first = span("e1", start=1, **{"gen_ai.operation.name": "chat",
+    first = span("e1", start=1, end=2, **{"gen_ai.conversation.id": "thread",
+                                   "gen_ai.operation.name": "chat",
                                    "gen_ai.input.messages": messages("user", "Where is order R17?"),
                                    "gen_ai.output.messages": messages("assistant", "Checking now.")})
-    second = span("e2", start=2, **{
+    second = span("e2", start=3, **{"gen_ai.conversation.id": "thread",
         "gen_ai.operation.name": "chat",
         "gen_ai.input.messages": json.dumps([
             {"role": "user", "parts": [{"type": "text", "content": "Where is order R17?"}]},
@@ -148,10 +149,11 @@ def test_replayed_history_is_recorded_once_per_turn():
 
 
 def test_a_turn_repeating_earlier_text_is_kept():
-    first = span("h1", start=1, **{"gen_ai.operation.name": "chat",
+    first = span("h1", start=1, end=2, **{"gen_ai.conversation.id": "thread",
+                                   "gen_ai.operation.name": "chat",
                                    "gen_ai.input.messages": messages("user", "yes"),
                                    "gen_ai.output.messages": messages("assistant", "Anything else?")})
-    second = span("h2", start=2, **{
+    second = span("h2", start=3, **{"gen_ai.conversation.id": "thread",
         "gen_ai.operation.name": "chat",
         "gen_ai.input.messages": json.dumps([
             {"role": "user", "parts": [{"type": "text", "content": "yes"}]},
@@ -538,6 +540,59 @@ def test_cli_refuses_to_overwrite_the_export(tmp_path):
     with pytest.raises(SystemExit):
         main(["trace-import", str(export), "--out", str(link)])
     assert json.loads(export.read_text(encoding="utf-8")) == exported_spans()
+
+
+@pytest.mark.parametrize("key", ["scopeSpans", "resourceSpans", "scope_spans"])
+def test_empty_reserved_column_and_invalid_container(key):
+    from components.document_loader import load_json
+
+    row = {"input": "hello", "output": "hi", key: []}
+    assert list(load_json(json.dumps([row]).encode())["input"]) == ["hello"]
+    with pytest.raises(ValueError, match=key):
+        convert_otel_spans({key: 5})
+    with pytest.raises(ValueError, match=key):
+        load_json(json.dumps({key: 5}).encode())
+
+
+def test_cli_rejects_span_without_own_fields(tmp_path):
+    path = tmp_path / "invalid.json"
+    row = {"traceId": TRACE_ID, "spanId": "a", "attributes": {"gen_ai.operation.name": "chat"}}
+    path.write_text(json.dumps(row))
+    with pytest.raises(SystemExit) as caught:
+        main(["trace-import", str(path)])
+    assert caught.value.code == 2
+    with pytest.raises(ValueError, match="span"):
+        convert_otel_spans({"spans": [span("valid"), row]})
+
+
+@pytest.mark.parametrize("identified", [True, False])
+def test_only_explicit_conversation_replays_completed_sibling(identified):
+    shared = {"gen_ai.operation.name": "chat"}
+    if identified:
+        shared["gen_ai.conversation.id"] = "thread"
+    slow = span("slow", start=1, end=100, **shared,
+                **{"gen_ai.output.messages": messages("assistant", "later")})
+    fast = span("fast", start=2, end=3, **shared,
+                **{"gen_ai.input.messages": messages("user", "ping"),
+                   "gen_ai.output.messages": messages("assistant", "pong")})
+    follow_up = span("next", start=4, end=5, **shared,
+                     **{"gen_ai.input.messages": json.dumps([
+                         {"role": "user", "content": "ping"},
+                         {"role": "assistant", "content": "pong"},
+                     ]), "gen_ai.output.messages": messages("assistant", "next")})
+    events = convert_otel_spans([slow, fast, follow_up])[0]["events"]
+    assert [e["content"] for e in events] == ["ping", "pong"] * (1 if identified else 2) + ["next", "later"]
+
+
+def test_untimed_close_follows_longest_descendant():
+    parent = span("agent", start=1, **{"gen_ai.operation.name": "invoke_agent",
+                                       "gen_ai.output.messages": messages("assistant", "done")})
+    tools = [span(name, parent="agent", start=start, end=end,
+                  **{"gen_ai.operation.name": "execute_tool"})
+             for name, start, end in [("slow", 10, 100), ("fast", 20, 30)]]
+    events = convert_otel_spans([parent, *tools])[0]["events"]
+    assert [event["span_id"] for event in events] == ["slow", "fast", "fast", "slow", "agent"]
+    assert events[-1]["timestamp"] is None
 
 
 if __name__ == "__main__":

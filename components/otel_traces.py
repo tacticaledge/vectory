@@ -219,32 +219,38 @@ def _failure(node: dict[str, Any]) -> str | None:
     return _as_text(_field(status, "message") or node["attributes"].get("error.type"))
 
 
+def _entries(payload: dict, key: str) -> list:
+    entries = payload[key]
+    if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+        raise ValueError(f"OTLP {key} must be an array of objects")
+    return entries
+
+
 def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
-    """Yield (span, resource attributes) pairs from OTLP JSON at any nesting depth."""
+    """Yield spans and resource attributes without dropping malformed siblings."""
     if isinstance(payload, list):
         for item in payload:
             yield from _iter_spans(item, resource)
         return
-    if not isinstance(payload, dict):
-        return
-    for key in ("resourceSpans", "resource_spans"):
-        if key in payload:
-            for entry in payload[key] or []:
-                attributes = _attributes(_mapping(_mapping(entry).get("resource")).get("attributes"))
-                yield from _iter_spans(entry, attributes)
-            return
-    for key in ("scopeSpans", "scope_spans", "instrumentationLibrarySpans"):
-        if key in payload:
-            for entry in payload[key] or []:
-                yield from _iter_spans(entry, resource)
-            return
-    if "spans" in payload:
-        for span in payload["spans"] or []:
-            if isinstance(span, dict):
+    if isinstance(payload, dict):
+        for key in SPAN_KEYS:
+            if key in payload:
+                for entry in _entries(payload, key):
+                    attributes = resource
+                    if key in ("resourceSpans", "resource_spans"):
+                        attributes = _attributes(_mapping(entry.get("resource")).get("attributes"))
+                    yield from _iter_spans(entry, attributes)
+                return
+        if "spans" in payload:
+            for span in _entries(payload, "spans"):
+                if not _is_span(span):
+                    raise ValueError("Invalid OTLP span in spans array")
                 yield span, resource or {}
-        return
-    if _field(payload, "spanId", "span_id"):
-        yield payload, resource or {}
+            return
+        if _is_span(payload):
+            yield payload, resource or {}
+            return
+    raise ValueError("Expected an OTLP container or a span with trace and span IDs and span fields")
 
 
 def _is_span(payload: Any) -> bool:
@@ -254,8 +260,8 @@ def _is_span(payload: Any) -> bool:
     not an export, so the span shape has to be present before the importer claims it.
     """
     return (isinstance(payload, dict)
-            and bool(_field(payload, "spanId", "span_id"))
-            and bool(_field(payload, "traceId", "trace_id"))
+            and all(isinstance(value, str) and value.strip() for value in (
+                _field(payload, "spanId", "span_id"), _field(payload, "traceId", "trace_id")))
             and any(key in payload for key in SPAN_FIELDS))
 
 
@@ -265,8 +271,20 @@ def is_span_payload(payload: Any) -> bool:
         return bool(payload) and all(is_span_payload(item) for item in payload)
     if not isinstance(payload, dict):
         return False
-    if any(key in payload for key in SPAN_KEYS):
-        return True
+    for key in SPAN_KEYS:
+        if key in payload:
+            # A standalone empty export is recognizable. A dataset column with
+            # that name needs evidence of a real nested span before conversion.
+            if len(payload) == 1:
+                _entries(payload, key)
+                return True
+            entries = payload[key]
+            return isinstance(entries, list) and any(
+                isinstance(entry, dict) and any(
+                    isinstance(entry.get(child), list) and entry[child]
+                    for child in (*SPAN_KEYS, "spans")
+                ) for entry in entries
+            )
     spans = payload.get("spans")
     if isinstance(spans, list) and spans and all(_is_span(span) for span in spans):
         return True
@@ -369,50 +387,17 @@ def _ancestors(nodes: dict[str, dict[str, Any]], span_id: str) -> set[str]:
     return enclosing
 
 
-def _prior(history: list[Turn], start: int | None) -> list[Turn]:
-    """The recorded turns that are known to precede a call that started at ``start``.
-
-    Replay is a causal claim, and the walk visits a span tree depth first, so a
-    sibling that overlaps this call can already have appended the reply it returned
-    later. Scanning stops at the first turn reported after this call began, which
-    keeps that reply from making captured input look like a replay.
-    """
-    if start is None:
-        return history
-    prior: list[Turn] = []
-    for turn in history:
-        if turn.moment is not None and turn.moment > start:
-            break
-        prior.append(turn)
-    return prior
-
-
-def _same_conversation(turn: Turn, conversation: str | None) -> bool:
-    """Whether a recorded turn can be history for a call in ``conversation``.
-
-    Replay happens inside one conversation, so two conversations that repeat the same
-    text are not each other's history. A span that reported no conversation id places
-    no turn outside the call's conversation, so only two reported ids that differ rule
-    a replay out.
-    """
-    return turn.conversation is None or conversation is None or turn.conversation == conversation
-
-
 def _replayed(history: list[Turn], turns: list[tuple[str, str]], ancestors: set[str]) -> int:
     """How many leading turns of a call the history already records as a replay.
 
-    Matching text alone is not evidence that a turn was replayed, so an overlap only
-    counts when something establishes the replay: a captured reply inside it, which
-    only an earlier call in the same conversation could have produced, or an
-    enclosing span that recorded those turns before handing them down. Repeated text
-    on independent spans is kept as the separate turns the spans captured, and the
-    caller passes only the history of the conversation this call reported.
+    Only captured inputs from an ancestor or completed replies from the same
+    explicitly identified conversation can establish a replay.
     """
     for count in range(min(len(history), len(turns)), 0, -1):
         overlap = history[-count:]
         if [(turn.role, turn.content) for turn in overlap] != turns[:count]:
             continue
-        if any(turn.reply for turn in overlap) or overlap[-1].span_id in ancestors:
+        if any(turn.reply for turn in overlap) or all(turn.span_id in ancestors for turn in overlap):
             return count
     return 0
 
@@ -437,7 +422,13 @@ def _opening_events(node: dict[str, Any], depth: int, history: list[Turn],
              for message in _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt"))]
     # A later call replays the history of an earlier one in the same conversation;
     # record that prefix once.
-    recorded = _prior([turn for turn in history if _same_conversation(turn, conversation)], start)
+    recorded = [
+        turn for turn in history
+        if (conversation and turn.conversation == conversation and start is not None
+            and turn.moment is not None and turn.moment <= start)
+        or (turn.span_id in ancestors and not turn.reply
+            and (not conversation or not turn.conversation or turn.conversation == conversation))
+    ]
     for role, content in turns[_replayed(recorded, turns, ancestors):]:
         history.append(Turn(role, content, False, node["span_id"], start, conversation))
         events.append({"type": "message", "role": role, "content": content, **_base(node, depth)})
@@ -487,19 +478,13 @@ def _closing_events(node: dict[str, Any], depth: int, history: list[Turn]) -> li
 
 def _events(nodes: dict[str, dict[str, Any]], children: dict[str | None, list[str]],
             order: list[str]) -> list[dict[str, Any]]:
-    """Walk the span tree depth first, then order the events by when they happened.
+    """Order boundaries before replay detection so concurrent branches share a timeline.
 
-    Walking depth first keeps the work a span produced between what it received and
-    what it returned, and the final ordering by span time keeps concurrent siblings
-    in application order: a tool that is still running does not report its result
-    before a tool that started later reports its call. A span that reported no
-    time stays where the walk placed it.
-
-    ``order`` lists the roots first and then every retained span, so a malformed
-    export whose parent references form a cycle still reports each of its spans once.
+    An untimed end inherits the latest descendant boundary for ordering only.
+    Ties preserve tree order. Cycles are bounded by the visited set.
     """
-    timed: list[tuple[int, int, dict[str, Any]]] = []
-    history: list[Turn] = []
+    boundaries: list[tuple[int, str, int, bool]] = []
+    ends: list[int] = []
     visited: set[str] = set()
     clock = 0
     for root in order:
@@ -507,22 +492,32 @@ def _events(nodes: dict[str, dict[str, Any]], children: dict[str | None, list[st
         while stack:
             span_id, depth, closing = stack.pop()
             node = nodes[span_id]
+            moment = _moment(node, closing)
             if closing:
-                produced = _closing_events(node, depth, history)
+                latest = ends.pop()
+                clock = latest if moment is None else moment
+                if ends:
+                    ends[-1] = max(ends[-1], latest, clock)
             else:
                 if span_id in visited:
                     continue
                 visited.add(span_id)
-                produced = _opening_events(node, depth, history, _ancestors(nodes, span_id))
+                clock = clock if moment is None else moment
+                ends.append(clock)
                 stack.append((span_id, depth, True))
                 stack.extend((child, depth + 1, False) for child in reversed(children[span_id])
                              if child not in visited)
-            moment = _moment(node, closing)
-            clock = clock if moment is None else moment
-            for event in produced:
-                timed.append((clock, len(timed), event))
-    timed.sort(key=lambda item: item[:2])
-    return [event for _, _, event in timed]
+            boundaries.append((clock, span_id, depth, closing))
+
+    history: list[Turn] = []
+    events = []
+    for _, span_id, depth, closing in sorted(boundaries, key=lambda item: item[0]):
+        node = nodes[span_id]
+        if closing:
+            events.extend(_closing_events(node, depth, history))
+        else:
+            events.extend(_opening_events(node, depth, history, _ancestors(nodes, span_id)))
+    return events
 
 
 def _totals(events: list[dict[str, Any]]) -> dict[str, int] | None:
