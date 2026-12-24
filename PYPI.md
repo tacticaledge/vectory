@@ -24,15 +24,17 @@ vectory trace-import spans.json --out traces.jsonl
 vectory discover traces.jsonl --workspace review
 ```
 
-You can also upload the [sample export](https://github.com/tacticaledge/vectory/blob/v1.11.0/data/trace_analytics/otel-genai-spans.json) on the Dataset page. Review the captured prompts and tool arguments before sharing an export.
+You can also upload the [sample export](https://github.com/tacticaledge/vectory/blob/v1.12.0/data/trace_analytics/otel-genai-spans.json) on the Dataset page. Review the captured prompts and tool arguments before sharing an export.
 
 ## Compare evaluation results
 
-* **Did the new prompt help?** Use [`vectory compare-runs`](https://github.com/tacticaledge/vectory/blob/v1.11.0/docs/evaluation_workflow.md#compare-two-runs-on-the-same-items) to compare the same items across runs, inspect the paired difference and plan how many examples to collect.
-* **Did longer answers win more often?** Use [`vectory win-rate`](https://github.com/tacticaledge/vectory/blob/v1.11.0/docs/evaluation_workflow.md#control-for-length-in-a-pairwise-win-rate) to compare the observed win rate with a model estimate at equal response lengths.
-* **Where do reviewers disagree?** Use [`vectory agreement`](https://github.com/tacticaledge/vectory/blob/v1.11.0/docs/evaluation_workflow.md#check-inter-annotator-agreement) to measure agreement with Cohen’s or Fleiss’ kappa and export disputed examples for review.
+* **Did the new prompt help?** Use [`vectory compare-runs`](https://github.com/tacticaledge/vectory/blob/v1.12.0/docs/evaluation_workflow.md#compare-two-runs-on-the-same-items) to compare the same items across runs, inspect the paired difference and plan how many examples to collect.
+* **Did longer answers win more often?** Use [`vectory win-rate`](https://github.com/tacticaledge/vectory/blob/v1.12.0/docs/evaluation_workflow.md#control-for-length-in-a-pairwise-win-rate) to compare the observed win rate with a model estimate at equal response lengths.
+* **Where do reviewers disagree?** Use [`vectory agreement`](https://github.com/tacticaledge/vectory/blob/v1.12.0/docs/evaluation_workflow.md#check-inter-annotator-agreement) to measure agreement with Cohen’s or Fleiss’ kappa and export disputed examples for review.
 
 ## Investigate a model decision
+
+New in 1.12, run `vectory interpret example --preset approval-match > match.jsonl` to test whether the model can match a stated approval status to an action. The original refund-policy task remains available. Compare both answer orders within each experiment.
 
 Would an agent wait for a customer to approve a refund? In one synthetic test, changing the folder color flipped the answer while approval was still pending.
 
@@ -47,7 +49,7 @@ python -m pip install 'vectoryai[interpret]'
 vectory interpret example > pairs.jsonl
 ```
 
-Follow the [local setup guide](https://github.com/tacticaledge/vectory/blob/v1.11.0/docs/interpretability.md) to download the six required model files into an empty `approved-snapshot` directory. Then run the study.
+Follow the [local setup guide](https://github.com/tacticaledge/vectory/blob/v1.12.0/docs/interpretability.md) to download the six required model files into an empty `approved-snapshot` directory. Then run the study.
 
 ```bash
 vectory interpret validate pairs.jsonl --model-dir ./approved-snapshot
@@ -61,11 +63,11 @@ The CLI runs inference locally. You can inspect the report in **Error Analysis �
 
 | What do you want to check? | Where to start |
 | --- | --- |
-| Did a refund go out before approval? | [Compare two recorded traces](https://github.com/tacticaledge/vectory/blob/v1.11.0/docs/trace_analytics.md) with `vectory trace-check`. |
-| Does an AI judge agree with reviewers? | [Label examples and validate a judge](https://github.com/tacticaledge/vectory/blob/v1.11.0/docs/evaluation_workflow.md) on held-out data. |
+| Did a refund go out before approval? | [Compare two recorded traces](https://github.com/tacticaledge/vectory/blob/v1.12.0/docs/trace_analytics.md) with `vectory trace-check`. |
+| Does an AI judge agree with reviewers? | [Label examples and validate a judge](https://github.com/tacticaledge/vectory/blob/v1.12.0/docs/evaluation_workflow.md) on held-out data. |
 | Did retrieval find the right documents? | Use `vectory rag --help` for precision, recall, MRR and NDCG. |
 | How often did an adversarial probe get through? | Use `vectory red-team --help` for attack success rates with exact bounds. |
-| Did a tool call break policy? | [Check recorded evidence](https://github.com/tacticaledge/vectory/blob/v1.11.0/docs/security_checks.md) against tool allowlists and synthetic canaries. |
-| Is a change ready to release? | [Run a benchmark](https://github.com/tacticaledge/vectory/blob/v1.11.0/docs/vectory_benchmark.md) and set thresholds for your CI pipeline. |
+| Did a tool call break policy? | [Check recorded evidence](https://github.com/tacticaledge/vectory/blob/v1.12.0/docs/security_checks.md) against tool allowlists and synthetic canaries. |
+| Is a change ready to release? | [Run a benchmark](https://github.com/tacticaledge/vectory/blob/v1.12.0/docs/vectory_benchmark.md) and set thresholds for your CI pipeline. |
 
-[Full documentation and examples](https://github.com/tacticaledge/vectory/tree/v1.11.0) · [Report an issue](https://github.com/tacticaledge/vectory/issues) · [MIT license](https://github.com/tacticaledge/vectory/blob/v1.11.0/LICENSE)
+[Full documentation and examples](https://github.com/tacticaledge/vectory/tree/v1.12.0) · [Report an issue](https://github.com/tacticaledge/vectory/issues) · [MIT license](https://github.com/tacticaledge/vectory/blob/v1.12.0/LICENSE)

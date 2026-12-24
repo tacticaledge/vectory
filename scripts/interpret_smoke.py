@@ -30,3 +30,14 @@ with tempfile.TemporaryDirectory() as directory:
     print(result.seconds, result.peak_rss_bytes)
     assert any(row.status == "measured" for row in result.results)
     assert all(row.status != "control_failed" for row in result.results)
+
+    matching = out / "approval-match.jsonl"
+    matching.write_text(cli("example", "--preset", "approval-match"))
+    matched = out / "approval-match.json"
+    print(cli("run", matching, "--model-dir", directory, "--out", matched))
+    study = Report.model_validate(decode(matched.read_bytes()))
+    print(cli("inspect", matched))
+    assert study.source == "synthetic" and len(study.results) == 8
+    assert all(row.status != "control_failed" for row in study.results)
+    assert any(a.status == b.status == "measured"
+               for a, b in zip(study.results[::2], study.results[1::2]))

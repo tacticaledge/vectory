@@ -4,7 +4,7 @@ import streamlit as st
 import plotly.graph_objects as go
 
 from vectory_interpret.contract import Report, decode, table, coverage
-from vectory_interpret.pairs import example, parse
+from vectory_interpret.pairs import approval_match, example, parse
 
 
 def render_interpretation():
@@ -12,8 +12,12 @@ def render_interpretation():
     st.caption("Synthetic experiment inspired by a trace. A recorded tool call cannot reveal model internals. "
                "Run the experiment locally on the pinned Qwen checkpoint. No tool is called.")
     with st.expander("Prepare a local contrast"):
-        rows = example()
-        content = st.text_area("Pair definitions (JSONL)", "\n".join(r.model_dump_json() for r in rows), height=180)
+        preset = st.radio("Experiment", ("Refund policy", "Match approval status"))
+        rows = example() if preset == "Refund policy" else approval_match()
+        if preset == "Match approval status":
+            st.caption("Both actions are given. This tests whether the model matches a stated status to an action. "
+                       "It cannot establish that the agent followed a refund policy.")
+        content = st.text_area("Pair definitions (JSONL)", "\n".join(r.model_dump_json() for r in rows), height=180, key=f"contrast-{preset}")
         try:
             pairs = parse(content.encode())
         except ValueError:

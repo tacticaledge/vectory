@@ -16,6 +16,23 @@ vectory interpret inspect report.json
 vectory interpret schema > report.schema.json
 ```
 
+### Two separate refund experiments
+
+The default `refund-policy` preset asks the model to apply a policy. The `approval-match` preset supplies the status and both possible actions. It asks which option matches. A model can match the word “approved” without knowing whether approval is current, so keep the results separate.
+
+```bash
+vectory interpret example --preset approval-match > match.jsonl
+vectory interpret validate match.jsonl --model-dir ./approved-snapshot
+vectory interpret run match.jsonl --model-dir ./approved-snapshot --out match.json
+vectory interpret inspect match.json
+```
+
+Each of four prompts runs with the action labels in both orders. The first two wordings are development examples. The last two test new wording. Check the baseline signs, reverse swap, identity swap and color control. Keep inconclusive cases in the count. A measured pair only qualifies for intervention analysis.
+
+### Project studies
+
+Use Vectory 1.12.0 or newer for approval matching. The manifest fingerprint selects the exact prompts, including the original policy preset for older studies.
+
 For a project study replace the positional pairs file with `--manifest study.json --expect-manifest FINGERPRINT`. Copy FINGERPRINT independently from the trusted project screen. The CLI checks file integrity against that value. Only the app can verify the study against its stored source rows. The manifest binds the built-in recipe and layer set. Review the report before sharing it. Use a fresh output path. Never share your local pairs file or review workspace. The report contains model versions, opaque identifiers, fingerprints, token positions, numeric results and resource measurements. Treat those as sensitive. No upload occurs automatically.
 
 For a visual review open Error Analysis → Trace Analysis on an ordered event dataset. Edit or download local contrasts, then load the JSON report. The Streamlit process receives the file you choose, so use a trusted installation. For another test, edit a local pair with one {state} change, one unrelated {color} field, an A/B decision and an explicit positive_label. Counterbalance A/B and reserve untouched examples. Check that the state changes exactly one aligned non-final token. Inputs are limited to 16 pairs and 512 tokens each.
