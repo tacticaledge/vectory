@@ -22,6 +22,7 @@ from components.evaluators.llm_judge import (
     summarize_usage,
 )
 from components.eval_workflow import validate_evaluator_definition
+from components.eval_workflow.promotion import promoted_input
 from components.provider_ui import PROVIDERS, provider_credentials, provider_label
 from components.ui import (
     inject_custom_css,
@@ -289,10 +290,13 @@ else:
 with st.expander("🔧 Advanced Settings"):
     if selected_promoted_evaluator:
         use_custom_prompt = True
-        custom_prompt = selected_promoted_evaluator["prompt"].replace(
-            "{{evaluation_input}}",
-            "Original input: {input}\nResponse: {output}\nReference: {reference}",
-        )
+        custom_prompt = selected_promoted_evaluator["prompt"]
+        st.text("Evaluator fields: " + ", ".join(selected_promoted_evaluator["input_fields"]))
+        if set(selected_promoted_evaluator["input_fields"]).intersection({"trace", "events"}).intersection(df.columns):
+            st.warning("Trace fields may contain private messages and tool arguments. Review them before sending.")
+            if not st.checkbox("Include selected trace evidence in requests to this provider",
+                               key=f"trace-consent-{provider}-{promoted_choice}"):
+                st.stop()
         st.caption("Prompt supplied by the promoted evaluator definition")
         st.code(custom_prompt, language=None)
     else:
@@ -366,6 +370,19 @@ Reasoning: [Your explanation]"""
     else:
         max_samples = len(df)
 
+def judge_batch(frame):
+    if selected_promoted_evaluator:
+        records = json.loads(frame.to_json(orient="records"))
+        inputs = [promoted_input(row, selected_promoted_evaluator["input_fields"],
+                                 mapping_dict, include_reference) for row in records]
+        return [""] * len(inputs), None, inputs
+    return (
+        frame[mapping_dict["output"]].astype(str).tolist(),
+        frame[mapping_dict["expected"]].astype(str).tolist() if mapping_dict.get("expected") else None,
+        frame[mapping_dict["input"]].astype(str).tolist() if mapping_dict.get("input") else None,
+    )
+
+
 # Cost estimation
 st.markdown("<br>", unsafe_allow_html=True)
 section_header("💰 Cost Estimate", style="warning")
@@ -374,7 +391,8 @@ num_samples = int(max_samples)
 measure_key = (
     provider, model, decision_mode, criteria_type, custom_criteria, include_reference, custom_prompt,
     num_samples, tuple(mapping_dict.items()),
-    int(pd.util.hash_pandas_object(df.head(num_samples), index=True).sum()),
+    hashlib.sha256(df.head(num_samples).to_json().encode()).hexdigest(),
+    tuple(selected_promoted_evaluator["input_fields"]) if selected_promoted_evaluator else (),
 )
 measured = st.session_state.get("llm_judge_measured_tokens")
 measured_input = measured["input_tokens_per_sample"] if measured and measured["key"] == measure_key else None
@@ -417,11 +435,7 @@ if (
             include_reference=include_reference,
             decision_mode=decision_mode,
         )
-        tokens_per_sample = measuring_evaluator.measure_input_tokens(
-            sample_df[mapping_dict["output"]].astype(str).tolist(),
-            sample_df[mapping_dict["expected"]].astype(str).tolist() if mapping_dict.get("expected") else None,
-            sample_df[mapping_dict["input"]].astype(str).tolist() if mapping_dict.get("input") else None,
-        )
+        tokens_per_sample = measuring_evaluator.measure_input_tokens(*judge_batch(sample_df))
     except Exception as e:
         st.error(f"Token counting failed: {e}")
     else:
@@ -451,9 +465,11 @@ else:
 
         if data_source_type == DataSourceType.TABULAR:
             # Standard tabular evaluation with column mapping
-            outputs = eval_df[mapping_dict["output"]].astype(str).tolist()
-            references = eval_df[mapping_dict["expected"]].astype(str).tolist() if mapping_dict.get("expected") else None
-            inputs = eval_df[mapping_dict["input"]].astype(str).tolist() if mapping_dict.get("input") else None
+            try:
+                outputs, references, inputs = judge_batch(eval_df)
+            except ValueError as error:
+                st.error(str(error))
+                st.stop()
             effective_prompt = custom_prompt if use_custom_prompt else None
 
         elif data_source_type == DataSourceType.DOCUMENT:

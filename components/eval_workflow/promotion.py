@@ -16,6 +16,25 @@ from .schemas import (
 from .validation import normalize_binary_label
 
 
+DEFAULT_INPUT_FIELDS = ("input", "output", "reference", "trace", "events")
+
+
+def promoted_input(record, fields, mapping, include_reference=True):
+    """Project a row onto the reviewed field list, retaining structured tool evidence."""
+    aliases = {"input": mapping.get("input"), "output": mapping.get("output"),
+               "reference": mapping.get("expected")}
+    values = {}
+    for field in fields:
+        key = field if field in record else aliases.get(field)
+        if not include_reference and (field in ("expected", "reference") or key == mapping.get("expected")):
+            continue
+        if key is not None and key in record:
+            values[field] = record[key]
+    if not any(_has_content(v) for v in values.values()):
+        raise ValueError("No selected evaluator fields are available for this row.")
+    return json.dumps(values, ensure_ascii=False, default=str, allow_nan=False)
+
+
 def _slugify(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", value.casefold()).strip("-")
     return slug or "failure-mode"
@@ -142,7 +161,7 @@ def build_evaluator_definition(
 
     evaluator_id = f"failure-{_slugify(name)}"
     examples = _example_texts(failure_mode)
-    fields = list(input_fields or ["input", "output", "reference", "trace"])
+    fields = list(input_fields or DEFAULT_INPUT_FIELDS)
     pass_text = pass_definition or (
         f"The failure mode '{name}' is not present. The output satisfies the relevant requirement."
     )

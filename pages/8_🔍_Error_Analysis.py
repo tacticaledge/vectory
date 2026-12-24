@@ -887,7 +887,7 @@ else:  # Taxonomy Dashboard
         with promote_col2:
             default_fields = [
                 value
-                for value in (mapping.input_col, mapping.output_col, mapping.expected_col)
+                for value in dict.fromkeys((mapping.input_col, mapping.output_col, mapping.expected_col, "trace", "events"))
                 if value in df.columns
             ]
             promoted_fields = st.multiselect(

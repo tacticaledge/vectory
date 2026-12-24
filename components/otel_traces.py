@@ -364,6 +364,18 @@ def is_span_payload(payload: Any) -> bool:
     return _is_span(payload)
 
 
+def _empty_export(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    levels = set(value).intersection((*SPAN_KEYS, "spans"))
+    if len(levels) != 1 or set(value) - levels - {"scope", "resource", "schemaUrl", "schema_url",
+                                                   "instrumentationLibrary"}:
+        return False
+    key = levels.pop()
+    entries = value[key]
+    return isinstance(entries, list) and (not entries or (key != "spans" and all(map(_empty_export, entries))))
+
+
 def check_span_payloads(payloads: list[Any]) -> bool:
     """Whether every payload holds spans, refusing input that mixes them with records.
 
@@ -374,8 +386,7 @@ def check_span_payloads(payloads: list[Any]) -> bool:
     # An unambiguous empty export can be part of a batch. On its own it
     # has too little evidence to take over a user's Dataset column.
     if any(holds_spans) and not all(
-        holds or (isinstance(item, dict) and len(item) == 1
-                  and any(item.get(key) == [] for key in (*SPAN_KEYS, "spans")))
+        holds or _empty_export(item)
         for holds, item in zip(holds_spans, payloads)
     ):
         raise ValueError(
@@ -388,13 +399,13 @@ def _nodes(entries: list[tuple[dict, dict]]) -> dict[str, SpanNode]:
     nodes: dict[str, SpanNode] = {}
     for index, (span, resource) in enumerate(entries):
         attributes = _attributes(_field(span, "attributes"))
-        span_id = str(_field(span, "spanId", "span_id") or f"span-{index}")
+        span_id = _field(span, "spanId", "span_id").strip().casefold()
         if span_id in nodes:
             raise ValueError("Duplicate OTLP span ID in one trace")
         nodes[span_id] = {
             "span_id": span_id,
             "genai_parent": None,
-            "parent": str(_field(span, "parentSpanId", "parent_span_id") or ""),
+            "parent": str(_field(span, "parentSpanId", "parent_span_id") or "").strip().casefold(),
             "span": span,
             "resource": resource,
             "attributes": attributes,

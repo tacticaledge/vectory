@@ -743,5 +743,25 @@ def test_only_top_level_answer_is_eligible_and_tool_preambles_are_not():
     assert convert_otel_spans([parent])[0]["output"] is None
 
 
+def test_failed_tool_reaches_a_promoted_judge_without_unselected_fields():
+    from types import SimpleNamespace
+    from components.eval_workflow.promotion import build_evaluator_definition, promoted_input
+    from components.evaluators.llm_judge import LLMJudgeEvaluator
+    from components.document_loader import load_json
+
+    empty = {"resourceSpans": [{"scopeSpans": [{"spans": []}]}]}
+    outer = span("AB", start=1, end=5, **{"gen_ai.operation.name": "invoke_agent"})
+    tool = span("CD", parent="ab", start=2, end=4, status={"code": 2, "message": "refund timeout"},
+                **{"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "issue_refund"})
+    row = load_json(json.dumps([empty, outer, tool]).encode()).to_dict("records")[0]
+    assert row["events"][0]["depth"] == 1
+    row["unselected"] = "secret"
+    definition = build_evaluator_definition("Tool error", {"description": "Tool failure ignored"})
+    selected = promoted_input(row, definition["input_fields"], {})
+    judge = SimpleNamespace(custom_prompt=definition["prompt"], decision_mode="binary")
+    prompt = LLMJudgeEvaluator._build_prompt(judge, "", None, selected)
+    assert "refund timeout" in prompt and "issue_refund" in prompt and "secret" not in prompt
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
