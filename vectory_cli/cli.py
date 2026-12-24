@@ -363,7 +363,8 @@ def run_promote(args: argparse.Namespace) -> int:
     if args.failure_mode not in taxonomy:
         available = ", ".join(sorted(taxonomy)) or "none"
         raise ValueError(f"Unknown failure mode {args.failure_mode!r}. Available modes: {available}")
-    fields = args.input_fields or ["input", "output", "reference", "trace"]
+    from components.eval_workflow.promotion import DEFAULT_INPUT_FIELDS
+    fields = args.input_fields or list(DEFAULT_INPUT_FIELDS)
     if args.train_split:
         if not args.split_manifest:
             raise ValueError("--train-split requires --split-manifest")

@@ -45,6 +45,7 @@ class TraceEvent(TypedDict, total=False):
     captured_role: str
     content: str
     operation: str | None
+    finish_reasons: list[Any]
     model: str | None
     usage: Usage | None
     output_index: int
@@ -224,7 +225,7 @@ def _messages(value: Any) -> list[dict[str, Any]]:
             messages.append({
                 "role": role.strip().casefold() if isinstance(role, str) and role.strip() else "unknown",
                 "content": content,
-                **{key: item[key] for key in ("index", "choice_index", "finish_reason", "name", "tool_call_id", "parts")
+                **{key: item[key] for key in ("index", "choice_index", "finish_reason", "name", "tool_call_id", "parts", "tool_calls", "function_call", "finishReason")
                    if isinstance(item, dict) and key in item},
             })
     return messages
@@ -363,6 +364,18 @@ def is_span_payload(payload: Any) -> bool:
     return _is_span(payload)
 
 
+def _empty_export(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    levels = set(value).intersection((*SPAN_KEYS, "spans"))
+    if len(levels) != 1 or set(value) - levels - {"scope", "resource", "schemaUrl", "schema_url",
+                                                   "instrumentationLibrary"}:
+        return False
+    key = levels.pop()
+    entries = value[key]
+    return isinstance(entries, list) and (not entries or (key != "spans" and all(map(_empty_export, entries))))
+
+
 def check_span_payloads(payloads: list[Any]) -> bool:
     """Whether every payload holds spans, refusing input that mixes them with records.
 
@@ -373,8 +386,7 @@ def check_span_payloads(payloads: list[Any]) -> bool:
     # An unambiguous empty export can be part of a batch. On its own it
     # has too little evidence to take over a user's Dataset column.
     if any(holds_spans) and not all(
-        holds or (isinstance(item, dict) and len(item) == 1
-                  and any(item.get(key) == [] for key in (*SPAN_KEYS, "spans")))
+        holds or _empty_export(item)
         for holds, item in zip(holds_spans, payloads)
     ):
         raise ValueError(
@@ -387,13 +399,13 @@ def _nodes(entries: list[tuple[dict, dict]]) -> dict[str, SpanNode]:
     nodes: dict[str, SpanNode] = {}
     for index, (span, resource) in enumerate(entries):
         attributes = _attributes(_field(span, "attributes"))
-        span_id = str(_field(span, "spanId", "span_id") or f"span-{index}")
+        span_id = _field(span, "spanId", "span_id").strip().casefold()
         if span_id in nodes:
             raise ValueError("Duplicate OTLP span ID in one trace")
         nodes[span_id] = {
             "span_id": span_id,
             "genai_parent": None,
-            "parent": str(_field(span, "parentSpanId", "parent_span_id") or ""),
+            "parent": str(_field(span, "parentSpanId", "parent_span_id") or "").strip().casefold(),
             "span": span,
             "resource": resource,
             "attributes": attributes,
@@ -472,33 +484,16 @@ def _base(node: SpanNode, depth: int, closing: bool = False) -> dict[str, Any]:
     }
 
 
-def _ancestors(nodes: dict[str, SpanNode], span_id: str) -> set[str]:
-    """The enclosing GenAI spans of one span, guarding against a parent cycle."""
-    enclosing: set[str] = set()
-    parent = nodes[span_id].get("genai_parent")
-    while parent and parent not in enclosing:
-        enclosing.add(parent)
-        parent = nodes[parent].get("genai_parent")
-    return enclosing
-
-
-def _replayed(history: list[Turn], turns: list[tuple[str, str]], ancestors: set[str]) -> int:
-    """How many leading turns of a call the history already records as a replay.
-
-    Only captured inputs from an ancestor or completed replies from the same
-    explicitly identified conversation can establish a replay.
-    """
+def _possible_replay(history: list[Turn], turns: list[tuple[str, str]]) -> int:
+    """Compare only the bounded suffix of a single explicit conversation."""
     for count in range(min(len(history), len(turns)), 0, -1):
         overlap = history[-count:]
-        if [(turn.role, turn.content) for turn in overlap] != turns[:count]:
-            continue
-        if any(turn.reply for turn in overlap) or all(turn.span_id in ancestors for turn in overlap):
+        if any(t.reply for t in overlap) and [(t.role, t.content) for t in overlap] == turns[:count]:
             return count
     return 0
 
 
-def _opening_events(node: SpanNode, depth: int, history: list[Turn],
-                    ancestors: set[str]) -> list[TraceEvent]:
+def _opening_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) -> list[TraceEvent]:
     """Events recorded when a span opens: a tool call, or the input turns of one call."""
     attributes = node["attributes"]
     span_name = _label(node["span"], "name")
@@ -522,14 +517,8 @@ def _opening_events(node: SpanNode, depth: int, history: list[Turn],
     inputs = _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt"))
     turns = [(message["role"], message["content"]) for message in inputs]
     # Preserve every input. A match is only a hint for reviewers.
-    recorded = [
-        turn for turn in history
-        if (conversation and turn.conversation == conversation and start is not None
-            and turn.moment is not None and turn.moment <= start)
-        or (turn.span_id in ancestors and not turn.reply
-            and (not conversation or not turn.conversation or turn.conversation == conversation))
-    ]
-    overlap = _replayed(recorded, turns, ancestors)
+    recorded = history.setdefault(conversation, []) if turns and conversation and start is not None else []
+    overlap = _possible_replay(recorded, turns) if recorded else 0
     for index, (role, content) in enumerate(turns):
         event = {"type": "message", "role": role, "content": content, **_base(node, depth)}
         metadata = {k: v for k, v in inputs[index].items() if k not in ("role", "content")}
@@ -538,12 +527,12 @@ def _opening_events(node: SpanNode, depth: int, history: list[Turn],
         if index < overlap:
             event["possible_replay_of_span"] = recorded[index - overlap].span_id
         else:
-            history.append(Turn(role, content, False, node["span_id"], start, conversation))
+            recorded.append(Turn(role, content, False, node["span_id"], start, conversation))
         events.append(event)
     return events
 
 
-def _closing_events(node: SpanNode, depth: int, history: list[Turn]) -> list[TraceEvent]:
+def _closing_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) -> list[TraceEvent]:
     """Events recorded when a span ends: the tool result, or the reply the call returned.
 
     A reply is the work the span finished, so it is recorded at the span end, after
@@ -584,13 +573,19 @@ def _closing_events(node: SpanNode, depth: int, history: list[Turn]) -> list[Tra
         if failure is not None:
             event.update(success=False, error=failure or operation)
         event["operation"] = operation
+        reasons = _decode(attributes.get("gen_ai.response.finish_reasons"))
+        if reasons:
+            event["finish_reasons"] = reasons if isinstance(reasons, list) else [reasons]
         if operation in MODEL_OPERATIONS:
             event["model"] = _label(attributes, "gen_ai.response.model", "gen_ai.request.model")
             if index == 0:
                 event["usage"] = _usage(attributes)
-            if content and operation in REPLY_OPERATIONS:
-                history.append(Turn(event["role"], content, True, node["span_id"], _moment(node, closing=True),
-                                    _label(attributes, "gen_ai.conversation.id")))
+            conversation = _label(attributes, "gen_ai.conversation.id")
+            end = _moment(node, closing=True)
+            if (conversation and end is not None and operation in REPLY_OPERATIONS
+                    and len(outputs) == 1 and _answer_text(event)):
+                history.setdefault(conversation, []).append(
+                    Turn(event["role"], content, True, node["span_id"], end, conversation))
         events.append(event)
     return events
 
@@ -633,14 +628,14 @@ def _events(nodes: dict[str, SpanNode], children: dict[str | None, list[str]],
                              if child not in visited)
             boundaries.append((clock, span_id, depth, closing))
 
-    history: list[Turn] = []
+    history: dict[str, list[Turn]] = {}
     events = []
     for _, span_id, depth, closing in sorted(boundaries, key=lambda item: item[0]):
         node = nodes[span_id]
         if closing:
             events.extend(_closing_events(node, depth, history))
         else:
-            events.extend(_opening_events(node, depth, history, _ancestors(nodes, span_id)))
+            events.extend(_opening_events(node, depth, history))
     return events
 
 
@@ -669,7 +664,17 @@ def _shared(attributes: list[dict[str, Any]], *keys: str) -> str | None:
 
 def _answer_text(event: TraceEvent) -> str | None:
     """Return text only. A tool request or non-text part is never a final answer."""
-    parts = event.get("message_metadata", {}).get("parts")
+    if event.get("success") is False or event.get("captured_role", event["role"]) not in ("assistant", "agent", "model"):
+        return None
+    metadata = event.get("message_metadata", {})
+    reason = metadata.get("finish_reason", metadata.get("finishReason"))
+    if reason is not None and str(reason).strip().lower() not in ("stop", "end_turn", "eos"):
+        return None
+    if any(str(v).strip().lower() not in ("stop", "end_turn", "eos") for v in event.get("finish_reasons", [])):
+        return None
+    if metadata.get("tool_calls") or metadata.get("function_call"):
+        return None
+    parts = metadata.get("parts")
     if parts is None:
         return event["content"] or None
     if not isinstance(parts, list):
@@ -695,15 +700,11 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     asked = [event for event in events if event.get("role") == "user" and "output_index" not in event and event.get("content")]
     # Neither completion order nor candidate index establishes which draft
     # the application selected. Require one authoritative span and one reply.
-    agents = [e for e in events if e.get("operation") in AGENT_OPERATIONS]
-    if agents:
-        answered = [e for e in agents if e["depth"] == 0]
-    else:
-        answered = [e for e in events if e.get("operation") in REPLY_OPERATIONS and e["depth"] == 0]
-    candidates = [_answer_text(e) for e in answered
-                  if e.get("captured_role", e["role"]) in ("assistant", "agent", "model")]
-    unique = len({e["span_id"] for e in answered}) == 1 and len(candidates) == 1
-    answer = (candidates[0] or None) if unique else None
+    roots = [e for e in events if e["depth"] == 0]
+    answered = [e for e in roots if e.get("operation") in AGENT_OPERATIONS]
+    if not answered:
+        answered = [e for e in roots if e.get("operation") in REPLY_OPERATIONS]
+    answer = _answer_text(answered[0]) if len(answered) == 1 else None
     metadata = {
         "source": "opentelemetry",
         "span_count": len(retained),
