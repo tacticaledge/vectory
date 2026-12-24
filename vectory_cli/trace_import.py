@@ -30,8 +30,17 @@ def _payload(path: Path):
     return payloads
 
 
+def _same_file(out: Path, source: Path) -> bool:
+    """True when writing to ``out`` would overwrite ``source``, including through a link."""
+    try:
+        return out.samefile(source)
+    except OSError:
+        # The output does not exist yet, so only an identical path can collide.
+        return out.resolve() == source.resolve()
+
+
 def run(args):
-    if args.out and args.out.resolve() == args.input.resolve():
+    if args.out and _same_file(args.out, args.input):
         raise ValueError("The converted traces must be written to a different path")
     records = convert_otel_spans(_payload(args.input))
     if not records:

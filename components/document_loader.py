@@ -54,6 +54,25 @@ def _get_pil():
 # JSON/CSV Loading (Simple, no reinvention needed)
 # ============================================================================
 
+def _is_otlp(data) -> bool:
+    """True for an OTLP span export, whether it is one payload or one per JSONL line."""
+    payloads = data if isinstance(data, list) else [data]
+    return any(
+        isinstance(payload, dict) and ("resourceSpans" in payload or "resource_spans" in payload)
+        for payload in payloads
+    )
+
+
+def _load_otlp(data) -> pd.DataFrame:
+    """An OTLP span export becomes one row per trace, not one row per payload."""
+    from .otel_traces import convert_otel_spans
+
+    records = convert_otel_spans(data)
+    if not records:
+        raise ValueError("OTLP export contains no spans with gen_ai attributes")
+    return pd.DataFrame(records)
+
+
 def load_json(content: bytes) -> pd.DataFrame:
     """Load JSON or JSONL into DataFrame."""
     text = content.decode("utf-8")
@@ -63,20 +82,15 @@ def load_json(content: bytes) -> pd.DataFrame:
     if len(lines) > 1:
         try:
             records = [json.loads(line) for line in lines if line.strip()]
-            return pd.DataFrame(records)
         except json.JSONDecodeError:
             pass
+        else:
+            return _load_otlp(records) if _is_otlp(records) else pd.DataFrame(records)
 
     # Regular JSON
     data = json.loads(text)
-    if isinstance(data, dict) and ("resourceSpans" in data or "resource_spans" in data):
-        # An OTLP span export becomes one row per trace, not one row per resource.
-        from .otel_traces import convert_otel_spans
-
-        records = convert_otel_spans(data)
-        if not records:
-            raise ValueError("OTLP export contains no spans with gen_ai attributes")
-        return pd.DataFrame(records)
+    if _is_otlp(data):
+        return _load_otlp(data)
     if isinstance(data, list):
         return pd.DataFrame(data)
     elif isinstance(data, dict):

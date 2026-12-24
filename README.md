@@ -354,7 +354,7 @@ Navigate to the **📊 Dataset** page and upload your evaluation data:
 - **JSON/JSONL**: Arrays of objects with input/output/expected fields
 - **CSV**: Tabular data with headers
 - **PDF**: Extracted to markdown (optimized for LLM consumption)
-- **OpenTelemetry spans**: OTLP JSON exports with GenAI attributes are converted to one reviewable trace per row, the same conversion `vectory trace-import` runs ([details](docs/trace_analytics.md))
+- **OpenTelemetry spans**: OTLP JSON and JSONL exports with GenAI attributes are converted to one reviewable trace per row, the same conversion `vectory trace-import` runs ([details](docs/trace_analytics.md))
 
 The app will automatically detect column roles, or you can map them manually.
 

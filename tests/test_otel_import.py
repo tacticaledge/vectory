@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -18,7 +19,7 @@ def exported_spans():
     return json.loads(SPANS.read_text(encoding="utf-8"))
 
 
-def span(span_id, parent=None, start=0, name="span", status=None, **attributes):
+def span(span_id, parent=None, start=0, name="span", status=None, end=None, **attributes):
     """One OTLP span whose attributes are already flattened, as some exporters emit them."""
     return {
         "traceId": TRACE_ID,
@@ -27,6 +28,7 @@ def span(span_id, parent=None, start=0, name="span", status=None, **attributes):
         "name": name,
         "startTimeUnixNano": str(start),
         "attributes": attributes,
+        **({"endTimeUnixNano": str(end)} if end is not None else {}),
         **({"status": status} if status else {}),
     }
 
@@ -143,6 +145,97 @@ def test_replayed_history_is_recorded_once_per_turn():
     ]
 
 
+def test_a_turn_repeating_earlier_text_is_kept():
+    first = span("h1", start=1, **{"gen_ai.operation.name": "chat",
+                                   "gen_ai.input.messages": messages("user", "yes"),
+                                   "gen_ai.output.messages": messages("assistant", "Anything else?")})
+    second = span("h2", start=2, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.input.messages": json.dumps([
+            {"role": "user", "parts": [{"type": "text", "content": "yes"}]},
+            {"role": "assistant", "parts": [{"type": "text", "content": "Anything else?"}]},
+            {"role": "user", "parts": [{"type": "text", "content": "yes"}]},
+        ]),
+        "gen_ai.output.messages": messages("assistant", "Done."),
+    })
+    events = convert_otel_spans([first, second])[0]["events"]
+
+    # Only the replayed prefix is history; the second "yes" is a separate turn.
+    assert [(event["role"], event["content"]) for event in events] == [
+        ("user", "yes"), ("assistant", "Anything else?"), ("user", "yes"), ("assistant", "Done."),
+    ]
+
+
+def test_the_agent_reply_is_the_record_output():
+    agent = span("i1", start=1, name="agent", **{
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": "refund-assistant",
+        "gen_ai.input.messages": messages("user", "Refund order R17?"),
+        "gen_ai.output.messages": messages("assistant", "Refund issued for order R17."),
+    })
+    nested = span("i2", parent="i1", start=2, **{
+        "gen_ai.operation.name": "chat", "gen_ai.request.model": "demo-v1",
+        "gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 4,
+        "gen_ai.input.messages": messages("user", "Refund order R17?"),
+        "gen_ai.output.messages": messages("assistant", "Let me check the order first."),
+    })
+
+    assert convert_otel_spans([agent])[0]["output"] == "Refund issued for order R17."
+    record = convert_otel_spans([agent, nested])[0]
+    assert record["input"] == "Refund order R17?"
+    # The nested model reply is intermediate work, not the answer under review.
+    assert record["output"] == "Refund issued for order R17."
+    # The agent span replies at its start, before the call it drove; the nested call
+    # replays the user turn the agent already recorded.
+    assert [event["content"] for event in record["events"]] == [
+        "Refund order R17?", "Refund issued for order R17.", "Let me check the order first.",
+    ]
+
+
+def test_overlapping_tool_spans_keep_application_order():
+    agent = span("j1", start=1, **{"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "planner",
+                                   "gen_ai.output.messages": messages("assistant", "Checking both orders.")})
+    slow = span("j2", parent="j1", start=2, end=7, **{"gen_ai.operation.name": "execute_tool",
+                                                      "gen_ai.tool.name": "lookup_order",
+                                                      "gen_ai.tool.call.id": "call_a"})
+    quick = span("j3", parent="j1", start=4, end=5, **{"gen_ai.operation.name": "execute_tool",
+                                                       "gen_ai.tool.name": "lookup_refund",
+                                                       "gen_ai.tool.call.id": "call_b"})
+    events = convert_otel_spans([agent, slow, quick])[0]["events"]
+
+    assert [(event["type"], event.get("id")) for event in events] == [
+        ("message", None), ("tool_call", "call_a"), ("tool_call", "call_b"),
+        ("tool_result", "call_b"), ("tool_result", "call_a"),
+    ]
+
+
+def test_trace_labels_come_from_the_earliest_span():
+    spans = [span(f"k{index}", start=index, **{"gen_ai.operation.name": "chat",
+                                               "gen_ai.request.model": f"model-{index}",
+                                               "gen_ai.provider.name": f"provider-{index}",
+                                               "gen_ai.output.messages": messages("assistant", f"Reply {index}.")})
+             for index in range(1, 8)]
+    record = convert_otel_spans(list(reversed(spans)))[0]
+
+    # Labels must not depend on set iteration order, which varies between runs.
+    assert record["model"] == "model-1"
+    assert record["metadata"]["provider"] == "provider-1"
+
+
+def test_malformed_resource_metadata_does_not_crash_the_import(tmp_path):
+    export = tmp_path / "broken.json"
+    broken = {"resourceSpans": [{"resource": "support-agent", "scopeSpans": [{"spans": [
+        span("l1", **{"gen_ai.operation.name": "chat",
+                      "gen_ai.output.messages": messages("assistant", "Imported anyway.")}),
+    ]}]}]}
+    export.write_text(json.dumps(broken), encoding="utf-8")
+
+    record = convert_otel_spans(broken)[0]
+    assert record["output"] == "Imported anyway."
+    assert "service" not in record["metadata"]
+    assert main(["trace-import", str(export)]) == 0
+
+
 def test_every_span_is_reported_once_despite_a_parent_cycle():
     first = span("g1", parent="g2", start=1, **{"gen_ai.operation.name": "chat",
                                                 "gen_ai.output.messages": messages("assistant", "First.")})
@@ -201,12 +294,29 @@ def test_uploading_an_otlp_export_loads_one_row_per_trace():
         load_json(json.dumps({"resourceSpans": []}).encode("utf-8"))
 
 
+def test_uploading_otlp_jsonl_loads_one_row_per_trace():
+    from components.document_loader import load_json
+
+    payloads = [json.dumps(exported_spans()).replace(TRACE_ID, f"{index:032x}") for index in range(3)]
+    frame = load_json(("\n".join(payloads) + "\n").encode("utf-8"))
+
+    # A multi-line export is converted like the CLI does, not read as one row per payload.
+    assert list(frame["trace_id"]) == [f"{index:032x}" for index in range(3)]
+    assert frame["events"][0][3]["id"] == "call_8f21"
+
+
 def test_cli_refuses_to_overwrite_the_export(tmp_path):
     export = tmp_path / "spans.json"
     export.write_text(json.dumps(exported_spans()), encoding="utf-8")
 
     with pytest.raises(SystemExit):
         main(["trace-import", str(export), "--out", str(export)])
+
+    link = tmp_path / "hard-link.json"
+    os.link(export, link)
+    with pytest.raises(SystemExit):
+        main(["trace-import", str(export), "--out", str(link)])
+    assert json.loads(export.read_text(encoding="utf-8")) == exported_spans()
 
 
 if __name__ == "__main__":

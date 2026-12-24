@@ -32,6 +32,11 @@ def _integer(value: Any) -> int | None:
     return None
 
 
+def _mapping(value: Any) -> dict[str, Any]:
+    """Read a nested OTLP object, tolerating an export that put something else there."""
+    return value if isinstance(value, dict) else {}
+
+
 def _any_value(value: Any) -> Any:
     """Decode one OTLP AnyValue. Opaque bytes decode as None rather than as text."""
     if not isinstance(value, dict):
@@ -44,10 +49,11 @@ def _any_value(value: Any) -> Any:
             return _integer(value[key])
     for key in ("arrayValue", "array_value"):
         if key in value:
-            return [_any_value(item) for item in (value[key] or {}).get("values") or []]
+            items = _mapping(value[key]).get("values")
+            return [_any_value(item) for item in items] if isinstance(items, list) else []
     for key in ("kvlistValue", "kvlist_value"):
         if key in value:
-            return _attributes((value[key] or {}).get("values"))
+            return _attributes(_mapping(value[key]).get("values"))
     if "bytesValue" in value or "bytes_value" in value:
         return None
     return value
@@ -200,7 +206,7 @@ def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
     for key in ("resourceSpans", "resource_spans"):
         if key in payload:
             for entry in payload[key] or []:
-                attributes = _attributes((entry.get("resource") or {}).get("attributes")) if isinstance(entry, dict) else {}
+                attributes = _attributes(_mapping(_mapping(entry).get("resource")).get("attributes"))
                 yield from _iter_spans(entry, attributes)
             return
     for key in ("scopeSpans", "scope_spans", "instrumentationLibrarySpans"):
@@ -263,19 +269,42 @@ def _tree(nodes: dict[str, dict[str, Any]], retained: set[str]) -> dict[str | No
     return children
 
 
+def _moment(node: dict[str, Any], closing: bool = False) -> int | None:
+    """When an event happened: the span end for a closing event, the start otherwise.
+
+    A span that did not report the time an event needs reports None, so the event
+    keeps the place the walk gave it instead of claiming an earlier moment.
+    """
+    span = node["span"]
+    if closing:
+        return _integer(_field(span, "endTimeUnixNano", "end_time_unix_nano"))
+    return _integer(_field(span, "startTimeUnixNano", "start_time_unix_nano"))
+
+
 def _base(node: dict[str, Any], depth: int, closing: bool = False) -> dict[str, Any]:
     """Span placement shared by every event, timed at the span start or at its end."""
-    span = node["span"]
-    moment = _field(span, "endTimeUnixNano", "end_time_unix_nano") if closing else None
+    moment = _moment(node, closing)
     return {
         "span_id": node["span_id"],
         "parent_span_id": node["genai_parent"],
         "depth": depth,
-        "timestamp": _timestamp(moment or _field(span, "startTimeUnixNano", "start_time_unix_nano")),
+        "timestamp": _timestamp(_moment(node) if moment is None else moment),
     }
 
 
-def _opening_events(node: dict[str, Any], depth: int, seen: set[tuple[str, str]]) -> list[dict[str, Any]]:
+def _replayed(history: list[tuple[str, str]], turns: list[tuple[str, str]]) -> int:
+    """How many leading turns of a call the history already records.
+
+    Only an overlap that continues the recorded history counts as a replay, so two
+    separate turns that happen to share their text are both kept.
+    """
+    for count in range(min(len(history), len(turns)), 0, -1):
+        if history[-count:] == turns[:count]:
+            return count
+    return 0
+
+
+def _opening_events(node: dict[str, Any], depth: int, history: list[tuple[str, str]]) -> list[dict[str, Any]]:
     """Events recorded when a span opens: a tool call, or the messages of one call."""
     attributes = node["attributes"]
     operation = node["operation"]
@@ -289,14 +318,12 @@ def _opening_events(node: dict[str, Any], depth: int, seen: set[tuple[str, str]]
         }
         return [{**call, **_base(node, depth)}]
     events = []
-    for message in _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt")):
-        key = (message["role"], message["content"])
-        if key in seen:
-            # A later call replays the history of an earlier one; record each turn once.
-            continue
-        seen.add(key)
-        events.append({"type": "message", "role": message["role"], "content": message["content"],
-                       **_base(node, depth)})
+    turns = [(message["role"], message["content"])
+             for message in _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt"))]
+    # A later call replays the history of an earlier one; record that prefix once.
+    for turn in turns[_replayed(history, turns):]:
+        history.append(turn)
+        events.append({"type": "message", "role": turn[0], "content": turn[1], **_base(node, depth)})
     outputs = _messages(_first(attributes, "gen_ai.output.messages", "gen_ai.completion"))
     content = "\n".join(message["content"] for message in outputs)
     if operation in AGENT_OPERATIONS:
@@ -307,7 +334,10 @@ def _opening_events(node: dict[str, Any], depth: int, seen: set[tuple[str, str]]
         # Keep usage even when it is None: an unreported call stays unknown, never zero.
         call = {"model": _label(attributes, "gen_ai.response.model", "gen_ai.request.model"),
                 "usage": _usage(attributes)}
-    seen.add((role, content))
+        if content:
+            # The model's own reply is part of the history the next call replays. An
+            # agent reply is not: the calls it drove replay the turns, not its answer.
+            history.append((role, content))
     failure = _failure(node)
     events.append({"type": "message", "role": role, "name": name, "content": content, **call,
                    **({"success": False, "error": failure or operation} if failure is not None else {}),
@@ -332,31 +362,43 @@ def _closing_events(node: dict[str, Any], depth: int) -> list[dict[str, Any]]:
 
 def _events(nodes: dict[str, dict[str, Any]], children: dict[str | None, list[str]],
             order: list[str]) -> list[dict[str, Any]]:
-    """Walk the span tree depth first, so nested work sits between a call and its result.
+    """Walk the span tree depth first, then order the events by when they happened.
+
+    Walking depth first keeps the work a tool produced between its call and its
+    result, and the final ordering by span time keeps concurrent siblings in
+    application order: a tool that is still running does not report its result
+    before a tool that started later reports its call. A span that reported no
+    time stays where the walk placed it.
 
     ``order`` lists the roots first and then every retained span, so a malformed
     export whose parent references form a cycle still reports each of its spans once.
     """
-    events: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    timed: list[tuple[int, int, dict[str, Any]]] = []
+    history: list[tuple[str, str]] = []
     visited: set[str] = set()
+    clock = 0
     for root in order:
         stack = [(root, 0, False)]
         while stack:
             span_id, depth, closing = stack.pop()
             node = nodes[span_id]
             if closing:
-                events.extend(_closing_events(node, depth))
-                continue
-            if span_id in visited:
-                continue
-            visited.add(span_id)
-            events.extend(_opening_events(node, depth, seen))
-            if node["operation"] == TOOL_OPERATION:
-                stack.append((span_id, depth, True))
-            stack.extend((child, depth + 1, False) for child in reversed(children[span_id])
-                         if child not in visited)
-    return events
+                produced = _closing_events(node, depth)
+            else:
+                if span_id in visited:
+                    continue
+                visited.add(span_id)
+                produced = _opening_events(node, depth, history)
+                if node["operation"] == TOOL_OPERATION:
+                    stack.append((span_id, depth, True))
+                stack.extend((child, depth + 1, False) for child in reversed(children[span_id])
+                             if child not in visited)
+            moment = _moment(node, closing)
+            clock = clock if moment is None else moment
+            for event in produced:
+                timed.append((clock, len(timed), event))
+    timed.sort(key=lambda item: item[:2])
+    return [event for _, _, event in timed]
 
 
 def _totals(events: list[dict[str, Any]]) -> dict[str, int] | None:
@@ -390,10 +432,19 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
     children = _tree(nodes, retained)
     ranked = sorted(retained, key=lambda span_id: (nodes[span_id]["start"], nodes[span_id]["index"]))
     events = _events(nodes, children, children[None] + ranked)
-    attributes = [nodes[span_id]["attributes"] for span_id in retained]
-    resource = next((nodes[span_id]["resource"] for span_id in retained if nodes[span_id]["resource"]), {})
-    asked = [event for event in events if event.get("role") == "user" and event["content"]]
-    answered = [event for event in events if "usage" in event and event["content"]]
+    # Read trace-level labels in span order, never in set order, so two imports of
+    # one export agree on the labels they report.
+    attributes = [nodes[span_id]["attributes"] for span_id in ranked]
+    resource = next((nodes[span_id]["resource"] for span_id in ranked if nodes[span_id]["resource"]), {})
+    asked = [event for event in events if event.get("role") == "user" and event.get("content")]
+    # The answer under review is the outermost agent's reply when an agent was
+    # instrumented, since a nested model reply is intermediate work.
+    agents = [event for event in events if event.get("role") == "agent" and event.get("content")]
+    if agents:
+        outermost = min(event["depth"] for event in agents)
+        answered = [event for event in agents if event["depth"] == outermost]
+    else:
+        answered = [event for event in events if "usage" in event and event.get("content")]
     metadata = {
         "source": "opentelemetry",
         "span_count": len(retained),
