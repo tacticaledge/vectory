@@ -54,14 +54,16 @@ import numpy as np
 from scipy.special import expit
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from components.intervals import DEFAULT_CONFIDENCE, ConfidenceInterval, wald_interval
+from components.intervals import DEFAULT_CONFIDENCE, ConfidenceInterval, cluster_key, wald_interval
 
 
 # Ridge penalty on every coefficient, including the intercepts. It shrinks toward an
 # even match rather than toward any system, and keeps a separable fit finite.
 DEFAULT_RIDGE = 1e-3
 DEFAULT_MAX_ITERATIONS = 50
-CONVERGENCE_TOLERANCE = 1e-7
+# The optimizer sums row losses. Express its gradient tolerance per verdict so
+# that larger datasets do not require steps below floating-point resolution.
+GRADIENT_TOLERANCE_PER_ROW = 1e-8
 # The design matrix is inverted densely, so the system count stays bounded.
 MAX_SYSTEMS = 100
 # Smallest within-system spread of the log length ratio, relative to the length scale,
@@ -104,7 +106,7 @@ class PairwiseComparison(BaseModel):
     preference: float = Field(ge=0.0, le=1.0)
     candidate_length: float = Field(gt=0.0)
     baseline_length: float = Field(gt=0.0)
-    item_id: str | None = None
+    item_id: str | int | float | None = None
 
     @field_validator("system", mode="before")
     @classmethod
@@ -117,11 +119,13 @@ class PairwiseComparison(BaseModel):
     @field_validator("item_id", mode="before")
     @classmethod
     def recorded_item(cls, value: Any) -> Any:
-        # Items are clustered on this id, so padding must not split one item in two,
-        # and a blank cell is a missing id rather than an item named "".
-        if not isinstance(value, str):
+        if value is None:
+            return None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if type(value) is int or (type(value) is float and isfinite(value)):
             return value
-        return value.strip() or None
+        raise ValueError("item id must be a nonblank string or finite number")
 
     @field_validator("preference", mode="before")
     @classmethod
@@ -215,7 +219,9 @@ def parse_comparisons(
                 _text_length(record, candidate_column, row),
                 _text_length(record, baseline_column, row),
             )
-        item_id = record.get(item_column) if item_column else None
+        item_id = record.get(item_column) if item_column is not None else None
+        if item_column is not None and item_id is None:
+            raise ValueError(f"Row {row} has no item id in column {item_column!r}")
         try:
             comparisons.append(
                 PairwiseComparison(
@@ -223,7 +229,7 @@ def parse_comparisons(
                     preference=record[preference_column],
                     candidate_length=lengths[0],
                     baseline_length=lengths[1],
-                    item_id=None if item_id is None else str(item_id),
+                    item_id=item_id,
                 )
             )
         except ValueError as error:
@@ -242,7 +248,7 @@ def _clusters(records: Sequence[PairwiseComparison], rows: Sequence[int]) -> lis
     groups: dict[tuple[str, Any], list[int]] = {}
     for row in rows:
         item_id = records[row].item_id
-        key = ("row", row) if item_id is None else ("item", item_id)
+        key = ("row", row) if item_id is None else cluster_key(item_id)
         groups.setdefault(key, []).append(row)
     return list(groups.values())
 
@@ -278,7 +284,11 @@ class _Fit:
 
         result = minimize(
             self.objective, np.zeros(self.size), method="trust-exact", jac=True,
-            hess=self.hessian, options={"maxiter": max_iterations, "gtol": CONVERGENCE_TOLERANCE},
+            hess=self.hessian,
+            options={
+                "maxiter": max_iterations,
+                "gtol": GRADIENT_TOLERANCE_PER_ROW * len(self.targets),
+            },
         )
         try:
             covariance = solve(self.hessian(result.x), np.eye(self.size), assume_a="pos")
@@ -346,6 +356,9 @@ def length_controlled_win_rate(
     ]
     if len(records) < 2:
         raise ValueError("Length control requires at least two recorded comparisons")
+    identified = sum(record.item_id is not None for record in records)
+    if identified and identified != len(records):
+        raise ValueError("Provide an item id for every comparison or omit all item ids")
     systems = sorted({record.system for record in records})
     if len(systems) > MAX_SYSTEMS:
         raise ValueError(f"Length control supports at most {MAX_SYSTEMS} systems")

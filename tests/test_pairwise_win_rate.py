@@ -503,3 +503,23 @@ def test_recorded_example_verdicts_show_the_verbose_margin_is_length():
 def test_ridge_must_be_finite(ridge):
     with pytest.raises(ValueError, match="Ridge"):
         length_controlled_win_rate(separable_preferences(), ridge=ridge)
+
+
+@pytest.mark.parametrize("fields", [{}, {"id": None}, {"id": "  "}, {"id": float("nan")}, {"id": []}])
+def test_requested_clustering_requires_complete_ids(fields):
+    row = {"system": "a", "preference": 1, "candidate_response": "ab", "baseline_response": "c"}
+    with pytest.raises(ValueError, match="item id"):
+        parse_comparisons([{**row, "id": "q1"}, {**row, **fields}], item_column="id")
+
+
+def test_direct_fit_rejects_partially_identified_rows():
+    rows = repeated_verdicts(2, item_ids=True)
+    rows[0]["item_id"] = None
+    with pytest.raises(ValueError, match="every comparison"):
+        length_controlled_win_rate(rows)
+
+
+def test_numeric_item_and_string_item_are_distinct_clusters():
+    row = {"system": "a", "preference": 1, "candidate_response": "ab", "baseline_response": "c"}
+    rows = [{**row, "id": 1}, {**row, "id": "1", "candidate_response": "abc"}]
+    assert length_controlled_win_rate(parse_comparisons(rows, item_column="id")).items == 2
