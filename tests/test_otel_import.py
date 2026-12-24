@@ -763,5 +763,35 @@ def test_failed_tool_reaches_a_promoted_judge_without_unselected_fields():
     assert "refund timeout" in prompt and "issue_refund" in prompt and "secret" not in prompt
 
 
+def test_mapped_fields_win_and_embedded_traces_require_consent():
+    from components.eval_workflow.promotion import includes_trace_evidence, promoted_input
+
+    mapping = {"input": "query", "output": "response", "expected": "gold"}
+    row = {"input": "wrong", "output": "wrong", "reference": "wrong",
+           "query": "Q", "response": "A", "gold": "B", "extra": "C"}
+    fields = ["input", "output", "reference", "extra"]
+    assert json.loads(promoted_input(row, fields, mapping)) == {
+        "input": "Q", "output": "A", "reference": "B", "extra": "C"}
+    assert "reference" not in json.loads(promoted_input(row, fields, mapping, False))
+    definition = {"input_fields": fields}
+    assert not includes_trace_evidence(definition, row, mapping)
+    definition["expert_examples"] = [{"input": {"events": [{"type": "tool_result"}]}}]
+    assert includes_trace_evidence(definition, row, mapping)
+    assert includes_trace_evidence({"input_fields": ["input"]}, ["events"], {"input": "events"})
+
+
+def test_legacy_snake_case_export_in_cli_and_dataset(tmp_path, capsys):
+    from components.document_loader import load_json
+
+    item = span("a", end=1, **{"gen_ai.operation.name": "chat",
+                               "gen_ai.output.messages": messages("assistant", "Done")})
+    payload = {"resource_spans": [{"instrumentation_library_spans": [{"spans": [item]}]}]}
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps(payload))
+    assert list(load_json(path.read_bytes())["output"]) == ["Done"]
+    assert main(["trace-import", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["output"] == "Done"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

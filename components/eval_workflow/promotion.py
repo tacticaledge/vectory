@@ -19,13 +19,25 @@ from .validation import normalize_binary_label
 DEFAULT_INPUT_FIELDS = ("input", "output", "reference", "trace", "events")
 
 
+def includes_trace_evidence(definition, columns, mapping):
+    """Gate both live evidence and trace fields embedded in a promoted prompt."""
+    aliases = {"input": mapping.get("input"), "output": mapping.get("output"),
+               "reference": mapping.get("expected")}
+    selected = {aliases.get(field) or field for field in definition["input_fields"]}
+    trace_keys = {"trace", "events"}
+    return bool(trace_keys.intersection(selected, columns)) or any(
+        trace_keys.intersection(example.get("input") or {})
+        for example in definition.get("expert_examples", [])
+    )
+
+
 def promoted_input(record, fields, mapping, include_reference=True):
     """Project a row onto the reviewed field list, retaining structured tool evidence."""
     aliases = {"input": mapping.get("input"), "output": mapping.get("output"),
                "reference": mapping.get("expected")}
     values = {}
     for field in fields:
-        key = field if field in record else aliases.get(field)
+        key = aliases.get(field) or field
         if not include_reference and (field in ("expected", "reference") or key == mapping.get("expected")):
             continue
         if key is not None and key in record:

@@ -19,7 +19,7 @@ AGENT_OPERATIONS = ("invoke_agent", "create_agent")
 # The keys that hold spans at each OTLP nesting level. A bare ``spans`` list is
 # checked separately, since an ordinary record may use that name for its own data.
 SPAN_KEYS = ("resourceSpans", "resource_spans", "scopeSpans", "scope_spans",
-             "instrumentationLibrarySpans")
+             "instrumentationLibrarySpans", "instrumentation_library_spans")
 # Fields an OTLP span carries beside its ids, which an evaluation record does not.
 SPAN_FIELDS = ("startTimeUnixNano", "start_time_unix_nano", "endTimeUnixNano",
                "end_time_unix_nano")

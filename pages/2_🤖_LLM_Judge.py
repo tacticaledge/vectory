@@ -22,7 +22,7 @@ from components.evaluators.llm_judge import (
     summarize_usage,
 )
 from components.eval_workflow import validate_evaluator_definition
-from components.eval_workflow.promotion import promoted_input
+from components.eval_workflow.promotion import includes_trace_evidence, promoted_input
 from components.provider_ui import PROVIDERS, provider_credentials, provider_label
 from components.ui import (
     inject_custom_css,
@@ -292,13 +292,17 @@ with st.expander("🔧 Advanced Settings"):
         use_custom_prompt = True
         custom_prompt = selected_promoted_evaluator["prompt"]
         st.text("Evaluator fields: " + ", ".join(selected_promoted_evaluator["input_fields"]))
-        if set(selected_promoted_evaluator["input_fields"]).intersection({"trace", "events"}).intersection(df.columns):
-            st.warning("Trace fields may contain private messages and tool arguments. Review them before sending.")
-            if not st.checkbox("Include selected trace evidence in requests to this provider",
-                               key=f"trace-consent-{provider}-{promoted_choice}"):
-                st.stop()
         st.caption("Prompt supplied by the promoted evaluator definition")
         st.code(custom_prompt, language=None)
+        if includes_trace_evidence(selected_promoted_evaluator, df.columns, mapping_dict):
+            st.warning("Trace fields and expert examples may contain private messages and tool arguments. Review them before sending.")
+            consent_scope = hashlib.sha256(json.dumps(
+                [provider, model, selected_promoted_evaluator, mapping_dict, include_reference,
+                 df.to_json(orient="records")], default=str, sort_keys=True
+            ).encode()).hexdigest()
+            if not st.checkbox("Include selected trace evidence and examples in requests to this provider",
+                               key=f"trace-consent-{consent_scope}"):
+                st.stop()
     else:
         use_custom_prompt = st.checkbox("Use custom prompt template")
         custom_prompt = None
