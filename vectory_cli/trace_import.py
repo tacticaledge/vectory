@@ -21,7 +21,7 @@ def _payload(path: Path):
     if path.suffix.casefold() != ".jsonl":
         return json.loads(text)
     payloads = []
-    for line_no, line in enumerate(text.splitlines(), 1):
+    for line_no, line in enumerate(text.split("\n"), 1):
         if not line.strip():
             continue
         try:

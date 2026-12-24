@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypedDict
 
 # Semantic conventions: https://opentelemetry.io/docs/specs/semconv/gen-ai/
 GENAI_PREFIX = "gen_ai."
@@ -21,6 +21,18 @@ SPAN_KEYS = ("resourceSpans", "resource_spans", "scopeSpans", "scope_spans",
 # Fields an OTLP span carries beside its ids, which an evaluation record does not.
 SPAN_FIELDS = ("startTimeUnixNano", "start_time_unix_nano", "endTimeUnixNano",
                "end_time_unix_nano")
+
+
+class SpanNode(TypedDict):
+    span_id: str
+    parent: str
+    genai_parent: str | None
+    span: dict[str, Any]
+    resource: dict[str, Any]
+    attributes: dict[str, Any]
+    operation: str | None
+    start: int
+    index: int
 
 
 class Turn(NamedTuple):
@@ -210,7 +222,7 @@ def _operation(attributes: dict[str, Any]) -> str | None:
     return "chat"
 
 
-def _failure(node: dict[str, Any]) -> str | None:
+def _failure(node: SpanNode) -> str | None:
     """Describe a failed span, as an empty string when it carried no error message."""
     status = node["span"].get("status")
     status = status if isinstance(status, dict) else {}
@@ -281,6 +293,15 @@ def is_span_payload(payload: Any) -> bool:
         return check_span_payloads(payload)
     if not isinstance(payload, dict):
         return False
+    # Embedded spans are evidence belonging to that evaluation row. Only
+    # auto-convert actual OTLP envelopes and standalone spans.
+    if any(k in payload for k in ("input", "output", "expected", "prompt", "response",
+                                  "question", "answer", "reference", "events", "messages")):
+        return False
+    envelope_keys = {*SPAN_KEYS, "spans", "resource", "scope", "schemaUrl", "schema_url",
+                     "instrumentationLibrary", "instrumentation_library"}
+    if set(payload).difference(envelope_keys):
+        return _is_span(payload)
     for key in SPAN_KEYS:
         if key in payload:
             # A standalone empty export is recognizable. A dataset column with
@@ -311,8 +332,8 @@ def check_span_payloads(payloads: list[Any]) -> bool:
     return bool(holds_spans) and all(holds_spans)
 
 
-def _nodes(entries: list[tuple[dict, dict]]) -> dict[str, dict[str, Any]]:
-    nodes = {}
+def _nodes(entries: list[tuple[dict, dict]]) -> dict[str, SpanNode]:
+    nodes: dict[str, SpanNode] = {}
     for index, (span, resource) in enumerate(entries):
         attributes = _attributes(_field(span, "attributes"))
         span_id = str(_field(span, "spanId", "span_id") or f"span-{index}")
@@ -320,6 +341,7 @@ def _nodes(entries: list[tuple[dict, dict]]) -> dict[str, dict[str, Any]]:
             raise ValueError("Duplicate OTLP span ID in one trace")
         nodes[span_id] = {
             "span_id": span_id,
+            "genai_parent": None,
             "parent": str(_field(span, "parentSpanId", "parent_span_id") or ""),
             "span": span,
             "resource": resource,
@@ -331,7 +353,7 @@ def _nodes(entries: list[tuple[dict, dict]]) -> dict[str, dict[str, Any]]:
     return nodes
 
 
-def _genai_parent(nodes: dict[str, dict[str, Any]], retained: set[str], span_id: str) -> str | None:
+def _genai_parent(nodes: dict[str, SpanNode], retained: set[str], span_id: str) -> str | None:
     """Find the nearest ancestor that carries GenAI attributes.
 
     An uninstrumented HTTP or database span between two GenAI spans must not hide
@@ -347,7 +369,7 @@ def _genai_parent(nodes: dict[str, dict[str, Any]], retained: set[str], span_id:
     return None
 
 
-def _tree(nodes: dict[str, dict[str, Any]], retained: set[str]) -> dict[str | None, list[str]]:
+def _tree(nodes: dict[str, SpanNode], retained: set[str]) -> dict[str | None, list[str]]:
     """Group the retained spans under their nearest GenAI ancestor, earliest start first."""
     children: dict[str | None, list[str]] = {None: []}
     children.update({span_id: [] for span_id in retained})
@@ -373,7 +395,7 @@ def _tree(nodes: dict[str, dict[str, Any]], retained: set[str]) -> dict[str | No
     return children
 
 
-def _moment(node: dict[str, Any], closing: bool = False) -> int | None:
+def _moment(node: SpanNode, closing: bool = False) -> int | None:
     """When an event happened: the span end for a closing event, the start otherwise.
 
     A span that did not report the time an event needs reports None, so the event
@@ -385,7 +407,7 @@ def _moment(node: dict[str, Any], closing: bool = False) -> int | None:
     return _integer(_field(span, "startTimeUnixNano", "start_time_unix_nano"))
 
 
-def _base(node: dict[str, Any], depth: int, closing: bool = False) -> dict[str, Any]:
+def _base(node: SpanNode, depth: int, closing: bool = False) -> dict[str, Any]:
     """Span placement shared by every event, timed at the span start or at its end."""
     moment = _moment(node, closing)
     return {
@@ -399,7 +421,7 @@ def _base(node: dict[str, Any], depth: int, closing: bool = False) -> dict[str, 
     }
 
 
-def _ancestors(nodes: dict[str, dict[str, Any]], span_id: str) -> set[str]:
+def _ancestors(nodes: dict[str, SpanNode], span_id: str) -> set[str]:
     """The enclosing GenAI spans of one span, guarding against a parent cycle."""
     enclosing: set[str] = set()
     parent = nodes[span_id].get("genai_parent")
@@ -424,7 +446,7 @@ def _replayed(history: list[Turn], turns: list[tuple[str, str]], ancestors: set[
     return 0
 
 
-def _opening_events(node: dict[str, Any], depth: int, history: list[Turn],
+def _opening_events(node: SpanNode, depth: int, history: list[Turn],
                     ancestors: set[str]) -> list[dict[str, Any]]:
     """Events recorded when a span opens: a tool call, or the input turns of one call."""
     attributes = node["attributes"]
@@ -442,8 +464,7 @@ def _opening_events(node: dict[str, Any], depth: int, history: list[Turn],
     conversation = _label(attributes, "gen_ai.conversation.id")
     turns = [(message["role"], message["content"])
              for message in _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt"))]
-    # A later call replays the history of an earlier one in the same conversation;
-    # record that prefix once.
+    # Preserve every input. A match is only a hint for reviewers.
     recorded = [
         turn for turn in history
         if (conversation and turn.conversation == conversation and start is not None
@@ -451,13 +472,18 @@ def _opening_events(node: dict[str, Any], depth: int, history: list[Turn],
         or (turn.span_id in ancestors and not turn.reply
             and (not conversation or not turn.conversation or turn.conversation == conversation))
     ]
-    for role, content in turns[_replayed(recorded, turns, ancestors):]:
-        history.append(Turn(role, content, False, node["span_id"], start, conversation))
-        events.append({"type": "message", "role": role, "content": content, **_base(node, depth)})
+    overlap = _replayed(recorded, turns, ancestors)
+    for index, (role, content) in enumerate(turns):
+        event = {"type": "message", "role": role, "content": content, **_base(node, depth)}
+        if index < overlap:
+            event["possible_replay_of_span"] = recorded[index - overlap].span_id
+        else:
+            history.append(Turn(role, content, False, node["span_id"], start, conversation))
+        events.append(event)
     return events
 
 
-def _closing_events(node: dict[str, Any], depth: int, history: list[Turn]) -> list[dict[str, Any]]:
+def _closing_events(node: SpanNode, depth: int, history: list[Turn]) -> list[dict[str, Any]]:
     """Events recorded when a span ends: the tool result, or the reply the call returned.
 
     A reply is the work the span finished, so it is recorded at the span end, after
@@ -501,7 +527,7 @@ def _closing_events(node: dict[str, Any], depth: int, history: list[Turn]) -> li
              **_base(node, depth, closing=True)}]
 
 
-def _events(nodes: dict[str, dict[str, Any]], children: dict[str | None, list[str]],
+def _events(nodes: dict[str, SpanNode], children: dict[str | None, list[str]],
             order: list[str]) -> list[dict[str, Any]]:
     """Order boundaries before replay detection so concurrent branches share a timeline.
 
@@ -589,12 +615,14 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
     # The answer under review is the outermost agent's reply when an agent was
     # instrumented, since a nested model reply is intermediate work. An agent whose
     # reply was not captured leaves the answer unknown rather than borrowing one.
-    agents = [event for event in events if event.get("role") == "agent"]
+    agents = [event for event in events if event.get("role") == "agent" and "name" in event
+              and nodes[event["span_id"]]["operation"] in AGENT_OPERATIONS]
     if agents:
         outermost = min(event["depth"] for event in agents)
         answered = [event for event in agents if event["depth"] == outermost]
     else:
-        answered = [event for event in events if "usage" in event]
+        answered = [event for event in events if "usage" in event
+                    and nodes[event["span_id"]]["operation"] not in ("embeddings", "embedding")]
     metadata = {
         "source": "opentelemetry",
         "span_count": len(retained),

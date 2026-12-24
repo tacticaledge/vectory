@@ -128,7 +128,7 @@ def test_missing_token_usage_stays_unknown():
                                 "calls_with_usage": 1, "calls_without_usage": 1}
 
 
-def test_replayed_history_is_recorded_once_per_turn():
+def test_possible_replay_retains_the_captured_inputs():
     first = span("e1", start=1, end=2, **{"gen_ai.conversation.id": "thread",
                                    "gen_ai.operation.name": "chat",
                                    "gen_ai.input.messages": messages("user", "Where is order R17?"),
@@ -144,7 +144,7 @@ def test_replayed_history_is_recorded_once_per_turn():
     events = convert_otel_spans([second, first])[0]["events"]
 
     assert [event["content"] for event in events] == [
-        "Where is order R17?", "Checking now.", "It ships today.",
+        "Where is order R17?", "Checking now.", "Where is order R17?", "Checking now.", "It ships today.",
     ]
 
 
@@ -166,6 +166,7 @@ def test_a_turn_repeating_earlier_text_is_kept():
 
     # Only the replayed prefix is history; the second "yes" is a separate turn.
     assert [(event["role"], event["content"]) for event in events] == [
+        ("user", "yes"), ("assistant", "Anything else?"),
         ("user", "yes"), ("assistant", "Anything else?"), ("user", "yes"), ("assistant", "Done."),
     ]
 
@@ -304,7 +305,7 @@ def test_the_agent_reply_is_the_record_output():
     # The agent answers after the call it drove; the nested call replays the user turn
     # the enclosing agent span already recorded.
     assert [event["content"] for event in record["events"]] == [
-        "Refund order R17?", "Let me check the order first.", "Refund issued for order R17.",
+        "Refund order R17?", "Refund order R17?", "Let me check the order first.", "Refund issued for order R17.",
     ]
 
 
@@ -583,7 +584,8 @@ def test_only_explicit_conversation_replays_completed_sibling(identified):
                          {"role": "assistant", "content": "pong"},
                      ]), "gen_ai.output.messages": messages("assistant", "next")})
     events = convert_otel_spans([slow, fast, follow_up])[0]["events"]
-    assert [e["content"] for e in events] == ["ping", "pong"] * (1 if identified else 2) + ["next", "later"]
+    assert [e["content"] for e in events] == ["ping", "pong"] * 2 + ["next", "later"]
+    assert [e.get("possible_replay_of_span") for e in events[2:4]] == ["fast" if identified else None] * 2
 
 
 def test_untimed_close_follows_longest_descendant():
@@ -625,6 +627,27 @@ def test_uncaptured_last_answer_does_not_reuse_an_earlier_one(operation):
                                            "gen_ai.output.messages": messages("assistant", "Earlier")})
     last = span("two", start=3, end=4, **{"gen_ai.operation.name": operation})
     assert convert_otel_spans([first, last])[0]["output"] is None
+
+
+def test_embedded_spans_stay_with_dataset_fields():
+    from components.document_loader import load_json
+
+    embedded = span("s", **{"gen_ai.operation.name": "chat"})
+    row = {"input": "original", "expected": "target", "spans": [embedded]}
+    assert load_json(json.dumps([row]).encode()).to_dict("records") == [row]
+
+
+def test_embeddings_preserve_answer_and_jsonl_unicode(tmp_path, capsys):
+    text = "line\u2028paragraph\u2029end"
+    answer = span("a", end=3, **{"gen_ai.operation.name": "chat",
+                                  "gen_ai.output.messages": [{"role": "assistant", "content": text}]})
+    embed = span("b", start=4, end=5, **{"gen_ai.operation.name": "embeddings"})
+    path = tmp_path / "unicode.jsonl"
+    path.write_text("\n".join(json.dumps(s, ensure_ascii=False) for s in [answer, embed]), encoding="utf-8")
+    assert main(["trace-import", str(path)]) == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record["output"] == text
+    assert record["events"][-1]["span_id"] == "b"
 
 
 if __name__ == "__main__":
