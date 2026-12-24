@@ -663,7 +663,7 @@ def test_system_instructions_and_each_returned_choice_survive_once():
     events = record["events"]
     assert [(e["role"], e["content"]) for e in events] == [
         ("system", "Ask first"), ("user", "Refund?"), ("assistant", "Draft"), ("tool", "Pending")]
-    assert record["output"] == "Draft"
+    assert record["output"] is None
     assert events[-1]["message_metadata"] == {"index": 1, "finish_reason": "stop"}
     assert record["usage"]["calls_with_usage"] == 1
     assert summarize_import([record])["model_calls"] == 1
@@ -726,6 +726,21 @@ def test_empty_alternatives_and_tool_requests_are_not_final_answers(alternatives
     assert len(row["events"]) == len(alternatives)
     if "parts" in alternatives[0]:
         assert row["events"][0]["message_metadata"]["parts"] == alternatives[0]["parts"]
+
+
+def test_only_top_level_answer_is_eligible_and_tool_preambles_are_not():
+    reply = {"role": "assistant", "content": "Top level"}
+    parent = span("top", start=1, end=5, **{"gen_ai.operation.name": "chat",
+                                             "gen_ai.output.messages": [reply]})
+    nested = span("inner", parent="top", start=2, end=3, **{
+        "gen_ai.operation.name": "invoke_agent", "gen_ai.output.messages": messages("assistant", "Inner"),
+    })
+    assert convert_otel_spans([parent, nested])[0]["output"] == "Top level"
+    reply["finish_reason"] = "tool_calls"
+    assert convert_otel_spans([parent])[0]["output"] is None
+    del reply["finish_reason"]
+    parent["attributes"]["gen_ai.response.finish_reasons"] = ["tool_calls"]
+    assert convert_otel_spans([parent])[0]["output"] is None
 
 
 if __name__ == "__main__":
