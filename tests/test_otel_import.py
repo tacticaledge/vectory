@@ -440,8 +440,7 @@ def test_uploading_an_otlp_export_loads_one_row_per_trace():
 
     assert list(frame["trace_id"]) == [TRACE_ID]
     assert frame["events"][0][2]["id"] == "call_8f21"
-    with pytest.raises(ValueError, match="gen_ai attributes"):
-        load_json(json.dumps({"resourceSpans": []}).encode("utf-8"))
+    assert list(load_json(b'{"resourceSpans": []}')["resourceSpans"]) == [[]]
 
 
 def test_uploading_otlp_jsonl_loads_one_row_per_trace():
@@ -553,8 +552,7 @@ def test_empty_reserved_column_and_invalid_container(key):
     assert list(load_json(json.dumps([row]).encode())["output"]) == ["hi"]
     with pytest.raises(ValueError, match=key):
         convert_otel_spans({key: 5})
-    with pytest.raises(ValueError, match=key):
-        load_json(json.dumps({key: 5}).encode())
+    assert list(load_json(json.dumps({key: 5}).encode())[key]) == [5]
 
 
 def test_cli_rejects_span_without_own_fields(tmp_path):
@@ -648,6 +646,26 @@ def test_embeddings_preserve_answer_and_jsonl_unicode(tmp_path, capsys):
     record = json.loads(capsys.readouterr().out)
     assert record["output"] == text
     assert record["events"][-1]["span_id"] == "b"
+
+
+def test_system_instructions_and_each_returned_choice_survive_once():
+    model = span("many", start=1, end=4, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.system_instructions": json.dumps([{"type": "text", "content": "Ask first"}]),
+        "gen_ai.input.messages": messages("user", "Refund?"),
+        "gen_ai.output.messages": [
+            {"role": "assistant", "content": "Draft", "index": 0},
+            {"role": "tool", "content": "Pending", "index": 1, "finish_reason": "stop"},
+        ],
+        "gen_ai.usage.input_tokens": 12, "gen_ai.usage.output_tokens": 3,
+    })
+    record = convert_otel_spans([model])[0]
+    events = record["events"]
+    assert [(e["role"], e["content"]) for e in events] == [
+        ("system", "Ask first"), ("user", "Refund?"), ("assistant", "Draft"), ("tool", "Pending")]
+    assert events[-1]["message_metadata"] == {"index": 1, "finish_reason": "stop"}
+    assert record["usage"]["calls_with_usage"] == 1
+    assert summarize_import([record])["model_calls"] == 1
 
 
 if __name__ == "__main__":

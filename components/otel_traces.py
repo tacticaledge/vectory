@@ -100,7 +100,7 @@ def _attributes(raw: Any) -> dict[str, Any]:
     if isinstance(raw, dict):
         return {str(key): _any_value(item) for key, item in raw.items()}
     attributes: dict[str, Any] = {}
-    for item in raw or []:
+    for item in raw if isinstance(raw, list) else []:
         if isinstance(item, dict) and isinstance(item.get("key"), str):
             attributes[item["key"]] = _any_value(item.get("value"))
     return attributes
@@ -163,7 +163,7 @@ def _message_text(message: dict[str, Any]) -> str:
     return "\n".join(chunk for chunk in chunks if chunk)
 
 
-def _messages(value: Any) -> list[dict[str, str]]:
+def _messages(value: Any) -> list[dict[str, Any]]:
     """Normalize captured GenAI messages into ordered role and text pairs."""
     value = _decode(value)
     if isinstance(value, dict):
@@ -179,6 +179,8 @@ def _messages(value: Any) -> list[dict[str, str]]:
             messages.append({
                 "role": role.strip().casefold() if isinstance(role, str) and role.strip() else "unknown",
                 "content": content,
+                **{key: item[key] for key in ("index", "choice_index", "finish_reason", "name", "tool_call_id")
+                   if isinstance(item, dict) and key in item},
             })
     return messages
 
@@ -304,11 +306,6 @@ def is_span_payload(payload: Any) -> bool:
         return _is_span(payload)
     for key in SPAN_KEYS:
         if key in payload:
-            # A standalone empty export is recognizable. A dataset column with
-            # that name needs evidence of a real nested span before conversion.
-            if len(payload) == 1:
-                _entries(payload, key)
-                return True
             return _contains_span(payload[key])
     spans = payload.get("spans")
     if isinstance(spans, list) and any(_is_span(span) for span in spans):
@@ -460,6 +457,12 @@ def _opening_events(node: SpanNode, depth: int, history: list[Turn],
         }
         return [{**call, **_base(node, depth)}]
     events = []
+    instructions = _decode(attributes.get("gen_ai.system_instructions"))
+    if instructions:
+        parts = instructions if isinstance(instructions, list) else [instructions]
+        content = _message_text({"parts": parts})
+        if content:
+            events.append({"type": "message", "role": "system", "content": content, **_base(node, depth)})
     start = _moment(node)
     conversation = _label(attributes, "gen_ai.conversation.id")
     turns = [(message["role"], message["content"])
@@ -508,23 +511,30 @@ def _closing_events(node: SpanNode, depth: int, history: list[Turn]) -> list[dic
         return [{**result, **_base(node, depth, closing=True)}]
     span_name = _label(node["span"], "name")
     outputs = _messages(_first(attributes, "gen_ai.output.messages", "gen_ai.completion"))
-    content = "\n".join(message["content"] for message in outputs)
-    if operation in AGENT_OPERATIONS:
-        role, name, call = "agent", _label(attributes, "gen_ai.agent.name") or span_name, {}
-    else:
-        role = outputs[0]["role"] if outputs and outputs[0]["role"] != "unknown" else "assistant"
-        name = span_name
-        # Keep usage even when it is None: an unreported call stays unknown, never zero.
-        call = {"model": _label(attributes, "gen_ai.response.model", "gen_ai.request.model"),
-                "usage": _usage(attributes)}
-        if content:
-            # The model's own reply is part of the history the next call replays. An
-            # agent reply is not: the calls it drove replay the turns, not its answer.
-            history.append(Turn(role, content, True, node["span_id"], _moment(node, closing=True),
-                                _label(attributes, "gen_ai.conversation.id")))
-    return [{"type": "message", "role": role, "name": name, "content": content, **call,
-             **({"success": False, "error": failure or operation} if failure is not None else {}),
-             **_base(node, depth, closing=True)}]
+    agent = operation in AGENT_OPERATIONS
+    name = (_label(attributes, "gen_ai.agent.name") or span_name) if agent else span_name
+    events = []
+    # A span with no captured reply still carries its status and usage.
+    for index, message in enumerate(outputs or [{"role": "unknown", "content": ""}]):
+        role, content = message["role"], message["content"]
+        event = {"type": "message", "role": "agent" if agent else ("assistant" if role == "unknown" else role),
+                 "name": name, "content": content, "output_index": index, **_base(node, depth, closing=True)}
+        if agent and role != "unknown":
+            event["captured_role"] = role
+        metadata = {k: v for k, v in message.items() if k not in ("role", "content")}
+        if metadata:
+            event["message_metadata"] = metadata
+        if failure is not None:
+            event.update(success=False, error=failure or operation)
+        if not agent:
+            event["model"] = _label(attributes, "gen_ai.response.model", "gen_ai.request.model")
+            if index == 0:
+                event["usage"] = _usage(attributes)
+            if content:
+                history.append(Turn(event["role"], content, True, node["span_id"], _moment(node, closing=True),
+                                    _label(attributes, "gen_ai.conversation.id")))
+        events.append(event)
+    return events
 
 
 def _events(nodes: dict[str, SpanNode], children: dict[str | None, list[str]],
@@ -611,7 +621,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
     # one export agree on the labels they report.
     attributes = [nodes[span_id]["attributes"] for span_id in ranked]
     resource = next((nodes[span_id]["resource"] for span_id in ranked if nodes[span_id]["resource"]), {})
-    asked = [event for event in events if event.get("role") == "user" and event.get("content")]
+    asked = [event for event in events if event.get("role") == "user" and "output_index" not in event and event.get("content")]
     # The answer under review is the outermost agent's reply when an agent was
     # instrumented, since a nested model reply is intermediate work. An agent whose
     # reply was not captured leaves the answer unknown rather than borrowing one.
@@ -621,7 +631,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
         outermost = min(event["depth"] for event in agents)
         answered = [event for event in agents if event["depth"] == outermost]
     else:
-        answered = [event for event in events if "usage" in event
+        answered = [event for event in events if "output_index" in event
                     and nodes[event["span_id"]]["operation"] not in ("embeddings", "embedding")]
     metadata = {
         "source": "opentelemetry",
