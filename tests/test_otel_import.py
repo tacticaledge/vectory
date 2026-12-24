@@ -694,5 +694,22 @@ def test_empty_envelope_is_neutral_in_a_span_batch(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["trace_id"] == TRACE_ID
 
 
+def test_concurrent_drafts_are_unselected_and_missing_usage_cannot_reduce_totals():
+    first = span("first", start=1, end=7, **{
+        "gen_ai.operation.name": "chat", "gen_ai.output.messages": messages("assistant", "Draft one"),
+        "gen_ai.input.messages": [{"role": "tool", "content": "ok", "name": "check", "tool_call_id": "abc"}],
+        "gen_ai.usage.input_tokens": 9, "gen_ai.usage.output_tokens": 3,
+    })
+    second = span("second", start=2, end=4, **{
+        "gen_ai.operation.name": "chat", "gen_ai.output.messages": messages("assistant", "Draft two"),
+        "gen_ai.usage.input_tokens": -5, "gen_ai.usage.output_tokens": 1,
+    })
+    record = convert_otel_spans([first, second])[0]
+    assert record["output"] is None
+    assert record["events"][0]["message_metadata"] == {"name": "check", "tool_call_id": "abc"}
+    assert record["usage"] == {"input_tokens": 9, "output_tokens": 3,
+                               "calls_with_usage": 1, "calls_without_usage": 1}
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

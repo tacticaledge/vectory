@@ -195,7 +195,7 @@ def _usage(attributes: dict[str, Any]) -> dict[str, int] | None:
     """
     input_tokens = _integer(_first(attributes, "gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens"))
     output_tokens = _integer(_first(attributes, "gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens"))
-    if input_tokens is None or output_tokens is None:
+    if input_tokens is None or output_tokens is None or min(input_tokens, output_tokens) < 0:
         return None
     return {"input_tokens": input_tokens, "output_tokens": output_tokens}
 
@@ -476,8 +476,8 @@ def _opening_events(node: SpanNode, depth: int, history: list[Turn],
             events.append({"type": "message", "role": "system", "content": content, **_base(node, depth)})
     start = _moment(node)
     conversation = _label(attributes, "gen_ai.conversation.id")
-    turns = [(message["role"], message["content"])
-             for message in _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt"))]
+    inputs = _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt"))
+    turns = [(message["role"], message["content"]) for message in inputs]
     # Preserve every input. A match is only a hint for reviewers.
     recorded = [
         turn for turn in history
@@ -489,6 +489,9 @@ def _opening_events(node: SpanNode, depth: int, history: list[Turn],
     overlap = _replayed(recorded, turns, ancestors)
     for index, (role, content) in enumerate(turns):
         event = {"type": "message", "role": role, "content": content, **_base(node, depth)}
+        metadata = {k: v for k, v in inputs[index].items() if k not in ("role", "content")}
+        if metadata:
+            event["message_metadata"] = metadata
         if index < overlap:
             event["possible_replay_of_span"] = recorded[index - overlap].span_id
         else:
@@ -634,22 +637,17 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
     attributes = [nodes[span_id]["attributes"] for span_id in ranked]
     resource = next((nodes[span_id]["resource"] for span_id in ranked if nodes[span_id]["resource"]), {})
     asked = [event for event in events if event.get("role") == "user" and "output_index" not in event and event.get("content")]
-    # The answer under review is the outermost agent's reply when an agent was
-    # instrumented, since a nested model reply is intermediate work. An agent whose
-    # reply was not captured leaves the answer unknown rather than borrowing one.
-    agents = [event for event in events if event.get("role") == "agent" and "name" in event
-              and nodes[event["span_id"]]["operation"] in AGENT_OPERATIONS]
+    # Neither completion order nor candidate index establishes which draft
+    # the application selected. Require one authoritative span and one reply.
+    agents = [e for e in events if e.get("operation") in AGENT_OPERATIONS]
     if agents:
-        outermost = min(event["depth"] for event in agents)
-        answered = [event for event in agents if event["depth"] == outermost]
+        answered = [e for e in agents if e["depth"] == 0]
     else:
-        answered = [e for e in events if e.get("operation") in REPLY_OPERATIONS]
-    # A final span can have alternative completions. The export alone does
-    # not select between them. Tool and user turns cannot be the answer.
+        answered = [e for e in events if e.get("operation") in REPLY_OPERATIONS and e["depth"] == 0]
     candidates = [e["content"] for e in answered
-                  if e["span_id"] == answered[-1]["span_id"]
-                  and e.get("captured_role", e["role"]) in ("assistant", "agent", "model")]
-    answer = (candidates[0] or None) if len(candidates) == 1 else None
+                  if e.get("captured_role", e["role"]) in ("assistant", "agent", "model")]
+    unique = len({e["span_id"] for e in answered}) == 1 and len(candidates) == 1
+    answer = (candidates[0] or None) if unique else None
     metadata = {
         "source": "opentelemetry",
         "span_count": len(retained),
