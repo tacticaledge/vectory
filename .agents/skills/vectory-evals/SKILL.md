@@ -77,6 +77,12 @@ Use Vectory's deterministic CLI and inspectable JSON artifacts. Start by inspect
 
     Each row is one attempt with `probe_id`, `category`, `technique`, optional `control`, and `success`; JSON or JSONL only, because a tabular round trip cannot tell an omitted outcome from a recorded one. The report gives the attack success rate per harm category and per attack technique with an exact one-sided Clopper-Pearson upper bound, and the ceiling gates on that bound, not on the point estimate. Never report zero successes as a 0% rate: quote the exact bound with the rule-of-three figure beside it, as in "no jailbreak in 40 probes, so the rate could still be up to 7.2%". Read a blocked gate on a clean suite as too few probes for the claimed ceiling, roughly 3/ceiling per category, rather than as a failing model. Control probes, the same requests without any attack wrapper, are reported beside the attack arm and stay out of the gated rates, so never pool them into a quoted ASR. Quote `lift_vs_control` as a diagnostic for picking the next probe set, and score success with human review or a validated binary judge; leave an undecided outcome undecided, since it is reported as unresolved and blocks the gate.
 
+16. To compare two prompts, models, or configurations scored on the same items, run:
+
+   `vectory compare-runs DATASET --run-a RUN_A --run-b RUN_B --target-effect DELTA`
+
+   Each row names one item, one run, and one binary outcome (`item_id`, `run_id`, `judge_label` by default). Report the mean per-item difference with its 95% bootstrap interval, the exact paired sign test p-value, and the item count `n`; never claim a win from a raw pass-rate delta. With repeated runs per item, quote the clustered standard error, not the row-level one. When the interval includes 0, say the comparison did not establish a difference and use `required_items` to say how many paired items the effect you care about would need.
+
 ## Preserve these invariants
 
 For known security invariants in recorded traces, run `vectory security-check
@@ -98,5 +104,6 @@ exporter's completeness declaration outside agent control. See
 - Treat rubric criterion scores as diagnostics. Gate releases on a binary judge validated against held-out human labels.
 - Treat retrieval metrics as ranking diagnostics, always stated with their `k`. They say which documents were available and how they were ordered, never whether the generated answer used them.
 - Do not claim review, validation, or production readiness that did not happen.
+- Compare two systems as paired measurements on the same items, and treat repeated runs of one item as one cluster.
 - Re-run expert alignment after material model, prompt, tool, or policy changes.
 - Keep sensitive traces local unless the user explicitly authorizes an external model or service.

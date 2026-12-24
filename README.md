@@ -132,6 +132,25 @@ vectory rag data/rag/example_queries.jsonl \
 ```
 
 Each row carries the ids your retriever returned, best first, and the ids a human marked relevant, as a JSON list or a comma-separated string. The report gives precision@k, recall@k, MRR, and NDCG@k over the dataset, and `--scores-out` writes the same metrics per query with the rank of the first relevant hit. Grade a relevant id as `doc:3` to weight it above a `doc:1` in NDCG. The Metrics page scores the same columns of an uploaded dataset and shows both views.
+Compare two stored runs on the same items before calling a change a win or a regression:
+
+```bash
+vectory compare-runs run-outcomes.jsonl \
+  --run-a candidate-v2 \
+  --run-b baseline-v1 \
+  --target-effect 0.05
+```
+
+```text
+Items: n=12, paired rows=48, runs per item=2-2
+Mean difference: 0.3333, 95% CI=[0.0833, 0.5833]
+Exact paired sign test p-value: 0.125000 (items favoring candidate-v2=6, baseline-v1=1)
+Standard error: clustered=0.1421, row-level=0.1153, design effect=1.52
+```
+
+The dataset path is read from your working directory; the output above comes from the example run outcomes a source checkout ships at `data/example_paired_runs.jsonl`.
+
+The comparison pairs the runs item by item, so it reports the mean per-item difference with a 95% bootstrap interval, an exact paired sign test p-value over the items the two runs disagree on, an item-level clustered standard error that accounts for repeated runs of the same item, and how many paired items a target effect would need. Repeated runs of one item count as one paired observation throughout, so repetition sharpens that item's estimate without passing for extra independent evidence.
 
 See the [human-grounded evaluation workflow](docs/evaluation_workflow.md) for the app flow, artifact schema, validation metrics, and CI behavior.
 
