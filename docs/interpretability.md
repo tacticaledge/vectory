@@ -31,7 +31,7 @@ Each of four prompts runs with the action labels in both orders. The first two w
 
 ### Project studies
 
-Use Vectory 1.12.0 or newer for approval matching. The manifest fingerprint selects the exact prompts, including the original policy preset for older studies.
+Use Vectory 1.12.0 or newer for approval matching. The manifest’s recipe selects the exact prompts, including the original policy preset for older studies. The fingerprint verifies the entire manifest against the value displayed by your project.
 
 For a project study replace the positional pairs file with `--manifest study.json --expect-manifest FINGERPRINT`. Copy FINGERPRINT independently from the trusted project screen. The CLI checks file integrity against that value. Only the app can verify the study against its stored source rows. The manifest binds the built-in recipe and layer set. Review the report before sharing it. Use a fresh output path. Never share your local pairs file or review workspace. The report contains model versions, opaque identifiers, fingerprints, token positions, numeric results and resource measurements. Treat those as sensitive. No upload occurs automatically.
 

@@ -38,6 +38,6 @@ with tempfile.TemporaryDirectory() as directory:
     study = Report.model_validate(decode(matched.read_bytes()))
     print(cli("inspect", matched))
     assert study.source == "synthetic" and len(study.results) == 8
-    assert all(row.status != "control_failed" for row in study.results)
-    assert any(a.status == b.status == "measured"
+    assert all(row.status in ("measured", "inconclusive") for row in study.results)
+    assert any(a.split == b.split == "held_out" and a.status == b.status == "measured"
                for a, b in zip(study.results[::2], study.results[1::2]))
