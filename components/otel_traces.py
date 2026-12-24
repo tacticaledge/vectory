@@ -13,6 +13,8 @@ from typing import Any, NamedTuple, TypedDict
 # Semantic conventions: https://opentelemetry.io/docs/specs/semconv/gen-ai/
 GENAI_PREFIX = "gen_ai."
 TOOL_OPERATION = "execute_tool"
+REPLY_OPERATIONS = ("chat", "generate_content", "text_completion")
+MODEL_OPERATIONS = (*REPLY_OPERATIONS, "embeddings", "embedding")
 AGENT_OPERATIONS = ("invoke_agent", "create_agent")
 # The keys that hold spans at each OTLP nesting level. A bare ``spans`` list is
 # checked separately, since an ordinary record may use that name for its own data.
@@ -141,7 +143,7 @@ def _as_text(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, str):
-        return value.strip()
+        return value
     if isinstance(value, (dict, list)):
         return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
     return str(value)
@@ -221,7 +223,10 @@ def _operation(attributes: dict[str, Any]) -> str | None:
         return TOOL_OPERATION
     if _first(attributes, "gen_ai.agent.name", "gen_ai.agent.id"):
         return "invoke_agent"
-    return "chat"
+    if _first(attributes, "gen_ai.request.model", "gen_ai.response.model", "gen_ai.input.messages",
+              "gen_ai.output.messages", "gen_ai.completion", "gen_ai.prompt"):
+        return "chat"
+    return "unknown"
 
 
 def _failure(node: SpanNode) -> str | None:
@@ -322,11 +327,17 @@ def check_span_payloads(payloads: list[Any]) -> bool:
     spans are read, so the mix is reported instead of partly converted.
     """
     holds_spans = [is_span_payload(payload) for payload in payloads]
-    if any(holds_spans) and not all(holds_spans):
+    # An unambiguous empty export can be part of a batch. On its own it
+    # has too little evidence to take over a user's Dataset column.
+    if any(holds_spans) and not all(
+        holds or (isinstance(item, dict) and len(item) == 1
+                  and any(item.get(key) == [] for key in (*SPAN_KEYS, "spans")))
+        for holds, item in zip(holds_spans, payloads)
+    ):
         raise ValueError(
             "Input mixes OTLP span payloads with other records; load the span export on its own"
         )
-    return bool(holds_spans) and all(holds_spans)
+    return any(holds_spans)
 
 
 def _nodes(entries: list[tuple[dict, dict]]) -> dict[str, SpanNode]:
@@ -526,11 +537,12 @@ def _closing_events(node: SpanNode, depth: int, history: list[Turn]) -> list[dic
             event["message_metadata"] = metadata
         if failure is not None:
             event.update(success=False, error=failure or operation)
-        if not agent:
+        event["operation"] = operation
+        if operation in MODEL_OPERATIONS:
             event["model"] = _label(attributes, "gen_ai.response.model", "gen_ai.request.model")
             if index == 0:
                 event["usage"] = _usage(attributes)
-            if content:
+            if content and operation in REPLY_OPERATIONS:
                 history.append(Turn(event["role"], content, True, node["span_id"], _moment(node, closing=True),
                                     _label(attributes, "gen_ai.conversation.id")))
         events.append(event)
@@ -631,8 +643,13 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
         outermost = min(event["depth"] for event in agents)
         answered = [event for event in agents if event["depth"] == outermost]
     else:
-        answered = [event for event in events if "output_index" in event
-                    and nodes[event["span_id"]]["operation"] not in ("embeddings", "embedding")]
+        answered = [e for e in events if e.get("operation") in REPLY_OPERATIONS]
+    # A final span can have alternative completions. The export alone does
+    # not select between them. Tool and user turns cannot be the answer.
+    candidates = [e["content"] for e in answered
+                  if e["span_id"] == answered[-1]["span_id"]
+                  and e.get("captured_role", e["role"]) in ("assistant", "agent", "model")]
+    answer = (candidates[0] or None) if len(candidates) == 1 else None
     metadata = {
         "source": "opentelemetry",
         "span_count": len(retained),
@@ -644,7 +661,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
         "trace_id": trace_id,
         "model": _shared(attributes, "gen_ai.response.model", "gen_ai.request.model"),
         "input": asked[0]["content"] if asked else None,
-        "output": (answered[-1]["content"] or None) if answered else None,
+        "output": answer,
         "events": events,
         "usage": _totals(events),
         "metadata": {key: value for key, value in metadata.items() if value is not None},

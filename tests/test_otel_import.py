@@ -663,9 +663,35 @@ def test_system_instructions_and_each_returned_choice_survive_once():
     events = record["events"]
     assert [(e["role"], e["content"]) for e in events] == [
         ("system", "Ask first"), ("user", "Refund?"), ("assistant", "Draft"), ("tool", "Pending")]
+    assert record["output"] == "Draft"
     assert events[-1]["message_metadata"] == {"index": 1, "finish_reason": "stop"}
     assert record["usage"]["calls_with_usage"] == 1
     assert summarize_import([record])["model_calls"] == 1
+
+
+def test_alternatives_whitespace_and_non_model_operations():
+    answers = ["    return value\n", "   "]
+    model = span("answer", end=1, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.output.messages": [{"role": "assistant", "content": s} for s in answers],
+    })
+    other = span("lookup", start=2, end=3, **{"gen_ai.operation.name": "retrieval"})
+    record = convert_otel_spans([model, other])[0]
+    assert [e["content"] for e in record["events"][:2]] == answers
+    assert record["output"] is None
+    assert summarize_import([record])["model_calls"] == 1
+    model["attributes"]["gen_ai.output.messages"].pop()
+    assert convert_otel_spans([model, other])[0]["output"] == answers[0]
+
+
+def test_empty_envelope_is_neutral_in_a_span_batch(tmp_path, capsys):
+    from components.document_loader import load_json
+
+    path = tmp_path / "batch.jsonl"
+    path.write_text('{"resourceSpans": []}\n' + json.dumps(exported_spans()))
+    assert list(load_json(path.read_bytes())["trace_id"]) == [TRACE_ID]
+    assert main(["trace-import", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["trace_id"] == TRACE_ID
 
 
 if __name__ == "__main__":
