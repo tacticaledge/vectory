@@ -201,6 +201,37 @@ def test_sibling_calls_sharing_a_prompt_keep_their_own_turns():
     ]
 
 
+def test_overlapping_sibling_calls_keep_input_a_later_reply_only_seems_to_replay():
+    agent = span("p1", start=1, end=20, **{"gen_ai.operation.name": "invoke_agent",
+                                           "gen_ai.agent.name": "planner"})
+    # The first call starts earlier but finishes after the second one started, so its
+    # reply cannot be the history the second call replayed.
+    slow = span("p2", parent="p1", start=2, end=15, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.input.messages": messages("user", "Refund order R17?"),
+        "gen_ai.output.messages": messages("assistant", "Checking the order."),
+    })
+    quick = span("p3", parent="p1", start=5, end=9, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.input.messages": json.dumps([
+            {"role": "user", "parts": [{"type": "text", "content": "Refund order R17?"}]},
+            {"role": "assistant", "parts": [{"type": "text", "content": "Checking the order."}]},
+        ]),
+        "gen_ai.output.messages": messages("assistant", "Refund issued."),
+    })
+    events = convert_otel_spans([agent, slow, quick])[0]["events"]
+
+    # Both turns the overlapping call captured are kept rather than discarded as a replay.
+    assert [(event["span_id"], event.get("role"), event["content"]) for event in events
+            if event.get("content")] == [
+        ("p2", "user", "Refund order R17?"),
+        ("p3", "user", "Refund order R17?"),
+        ("p3", "assistant", "Checking the order."),
+        ("p3", "assistant", "Refund issued."),
+        ("p2", "assistant", "Checking the order."),
+    ]
+
+
 def test_the_agent_reply_is_the_record_output():
     agent = span("i1", start=1, name="agent", **{
         "gen_ai.operation.name": "invoke_agent",
@@ -387,6 +418,40 @@ def test_uploading_a_mixed_file_is_rejected_instead_of_dropping_records():
     # A file of ordinary records still loads one row per record.
     frame = load_json(("\n".join(lines[1:]) + "\n").encode("utf-8"))
     assert list(frame["input"]) == [record["input"] for record in records]
+
+
+def test_cli_refuses_a_mixed_file_instead_of_dropping_records(tmp_path, capsys):
+    export = tmp_path / "mixed.jsonl"
+    record = {"input": "Where is order R17?", "output": "It ships today."}
+    export.write_text("\n".join([json.dumps(exported_spans()), json.dumps(record)]) + "\n", encoding="utf-8")
+    traces = tmp_path / "traces.jsonl"
+
+    # Only the spans would be converted, so the file is refused before anything is written.
+    with pytest.raises(SystemExit) as error:
+        main(["trace-import", str(export), "--out", str(traces)])
+    assert error.value.code == 2
+    assert "mixes OTLP span payloads" in capsys.readouterr().err
+    assert not traces.exists()
+
+    # A bare list of spans is still a valid export.
+    bare = tmp_path / "bare.json"
+    bare.write_text(json.dumps([span("q1", end=2, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.output.messages": messages("assistant", "Imported."),
+    })]), encoding="utf-8")
+    assert main(["trace-import", str(bare)]) == 0
+    assert json.loads(capsys.readouterr().out)["output"] == "Imported."
+
+
+def test_a_span_without_an_end_time_leaves_the_reply_time_unknown():
+    unfinished = span("r1", start=1000, **{"gen_ai.operation.name": "chat",
+                                           "gen_ai.input.messages": messages("user", "Refund order R17?"),
+                                           "gen_ai.output.messages": messages("assistant", "Refunded.")})
+    events = convert_otel_spans([unfinished])[0]["events"]
+
+    # The start time is not an estimate of when the reply was returned.
+    assert events[0]["timestamp"] == "1970-01-01T00:00:00.000001Z"
+    assert events[1]["timestamp"] is None
 
 
 def test_cli_refuses_to_overwrite_the_export(tmp_path):

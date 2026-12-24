@@ -57,20 +57,13 @@ def _get_pil():
 def _is_otlp(data) -> bool:
     """True for an OTLP span export, whether it is one payload or one per JSONL line.
 
-    Every payload has to be an export. A file that mixes span payloads with ordinary
+    Every payload has to hold spans. A file that mixes span payloads with ordinary
     records is rejected rather than converted, because converting it would drop the
-    ordinary rows without saying so.
+    ordinary rows without saying so. The CLI importer applies the same rule.
     """
-    payloads = data if isinstance(data, list) else [data]
-    exports = [
-        isinstance(payload, dict) and ("resourceSpans" in payload or "resource_spans" in payload)
-        for payload in payloads
-    ]
-    if any(exports) and not all(exports):
-        raise ValueError(
-            "Input mixes OTLP span payloads with other records; load the span export on its own"
-        )
-    return bool(exports) and all(exports)
+    from .otel_traces import check_span_payloads
+
+    return check_span_payloads(data if isinstance(data, list) else [data])
 
 
 def _load_otlp(data) -> pd.DataFrame:

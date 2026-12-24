@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from components.eval_workflow.workspace import save_jsonl_records
-from components.otel_traces import convert_otel_spans, summarize_import
+from components.otel_traces import check_span_payloads, convert_otel_spans, summarize_import
 
 
 def register(subparsers):
@@ -43,7 +43,12 @@ def _same_file(out: Path, source: Path) -> bool:
 def run(args):
     if args.out and _same_file(args.out, args.input):
         raise ValueError("The converted traces must be written to a different path")
-    records = convert_otel_spans(_payload(args.input))
+    payload = _payload(args.input)
+    # Reject a file that mixes span payloads with ordinary records before anything is
+    # written, the same rule the Dataset upload applies, since converting it would
+    # drop the ordinary records without saying so.
+    check_span_payloads(payload if isinstance(payload, list) else [payload])
+    records = convert_otel_spans(payload)
     if not records:
         raise ValueError("No spans with gen_ai attributes were found in the export")
     if not args.out:

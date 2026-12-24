@@ -8,12 +8,29 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NamedTuple
 
 # Semantic conventions: https://opentelemetry.io/docs/specs/semconv/gen-ai/
 GENAI_PREFIX = "gen_ai."
 TOOL_OPERATION = "execute_tool"
 AGENT_OPERATIONS = ("invoke_agent", "create_agent")
+# The keys that hold spans at each OTLP nesting level, plus a bare span list.
+SPAN_KEYS = ("resourceSpans", "resource_spans", "scopeSpans", "scope_spans",
+             "instrumentationLibrarySpans", "spans")
+
+
+class Turn(NamedTuple):
+    """One turn of the conversation the import has already recorded.
+
+    ``reply`` marks a turn a call returned, which only that call could have produced,
+    and ``moment`` is when the span reported it, or None when it reported no time.
+    """
+
+    role: str
+    content: str
+    reply: bool
+    span_id: str
+    moment: int | None
 
 
 def _integer(value: Any) -> int | None:
@@ -223,6 +240,29 @@ def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
         yield payload, resource or {}
 
 
+def is_span_payload(payload: Any) -> bool:
+    """True when a payload holds OTLP spans: an export, a nesting level, or one span."""
+    if isinstance(payload, list):
+        return bool(payload) and all(is_span_payload(item) for item in payload)
+    if not isinstance(payload, dict):
+        return False
+    return any(key in payload for key in SPAN_KEYS) or bool(_field(payload, "spanId", "span_id"))
+
+
+def check_span_payloads(payloads: list[Any]) -> bool:
+    """Whether every payload holds spans, refusing input that mixes them with records.
+
+    Converting a mixed file would silently drop the ordinary records, since only the
+    spans are read, so the mix is reported instead of partly converted.
+    """
+    holds_spans = [is_span_payload(payload) for payload in payloads]
+    if any(holds_spans) and not all(holds_spans):
+        raise ValueError(
+            "Input mixes OTLP span payloads with other records; load the span export on its own"
+        )
+    return bool(holds_spans) and all(holds_spans)
+
+
 def _nodes(entries: list[tuple[dict, dict]]) -> dict[str, dict[str, Any]]:
     nodes = {}
     for index, (span, resource) in enumerate(entries):
@@ -288,7 +328,10 @@ def _base(node: dict[str, Any], depth: int, closing: bool = False) -> dict[str, 
         "span_id": node["span_id"],
         "parent_span_id": node["genai_parent"],
         "depth": depth,
-        "timestamp": _timestamp(_moment(node) if moment is None else moment),
+        # A span that reported no end time leaves the time of its reply or result
+        # unknown rather than presenting its start time as the moment it finished.
+        # Only the event ordering falls back, and it does so in ``_events``.
+        "timestamp": _timestamp(moment),
     }
 
 
@@ -302,8 +345,25 @@ def _ancestors(nodes: dict[str, dict[str, Any]], span_id: str) -> set[str]:
     return enclosing
 
 
-def _replayed(history: list[tuple[str, str, bool, str]], turns: list[tuple[str, str]],
-              ancestors: set[str]) -> int:
+def _prior(history: list[Turn], start: int | None) -> list[Turn]:
+    """The recorded turns that are known to precede a call that started at ``start``.
+
+    Replay is a causal claim, and the walk visits a span tree depth first, so a
+    sibling that overlaps this call can already have appended the reply it returned
+    later. Scanning stops at the first turn reported after this call began, which
+    keeps that reply from making captured input look like a replay.
+    """
+    if start is None:
+        return history
+    prior: list[Turn] = []
+    for turn in history:
+        if turn.moment is not None and turn.moment > start:
+            break
+        prior.append(turn)
+    return prior
+
+
+def _replayed(history: list[Turn], turns: list[tuple[str, str]], ancestors: set[str]) -> int:
     """How many leading turns of a call the history already records as a replay.
 
     Matching text alone is not evidence that a turn was replayed, so an overlap only
@@ -314,14 +374,14 @@ def _replayed(history: list[tuple[str, str, bool, str]], turns: list[tuple[str, 
     """
     for count in range(min(len(history), len(turns)), 0, -1):
         overlap = history[-count:]
-        if [(role, content) for role, content, _, _ in overlap] != turns[:count]:
+        if [(turn.role, turn.content) for turn in overlap] != turns[:count]:
             continue
-        if any(reply for _, _, reply, _ in overlap) or overlap[-1][3] in ancestors:
+        if any(turn.reply for turn in overlap) or overlap[-1].span_id in ancestors:
             return count
     return 0
 
 
-def _opening_events(node: dict[str, Any], depth: int, history: list[tuple[str, str, bool, str]],
+def _opening_events(node: dict[str, Any], depth: int, history: list[Turn],
                     ancestors: set[str]) -> list[dict[str, Any]]:
     """Events recorded when a span opens: a tool call, or the input turns of one call."""
     attributes = node["attributes"]
@@ -335,17 +395,17 @@ def _opening_events(node: dict[str, Any], depth: int, history: list[tuple[str, s
         }
         return [{**call, **_base(node, depth)}]
     events = []
+    start = _moment(node)
     turns = [(message["role"], message["content"])
              for message in _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt"))]
     # A later call replays the history of an earlier one; record that prefix once.
-    for turn in turns[_replayed(history, turns, ancestors):]:
-        history.append((turn[0], turn[1], False, node["span_id"]))
-        events.append({"type": "message", "role": turn[0], "content": turn[1], **_base(node, depth)})
+    for role, content in turns[_replayed(_prior(history, start), turns, ancestors):]:
+        history.append(Turn(role, content, False, node["span_id"], start))
+        events.append({"type": "message", "role": role, "content": content, **_base(node, depth)})
     return events
 
 
-def _closing_events(node: dict[str, Any], depth: int,
-                    history: list[tuple[str, str, bool, str]]) -> list[dict[str, Any]]:
+def _closing_events(node: dict[str, Any], depth: int, history: list[Turn]) -> list[dict[str, Any]]:
     """Events recorded when a span ends: the tool result, or the reply the call returned.
 
     A reply is the work the span finished, so it is recorded at the span end, after
@@ -379,7 +439,7 @@ def _closing_events(node: dict[str, Any], depth: int,
         if content:
             # The model's own reply is part of the history the next call replays. An
             # agent reply is not: the calls it drove replay the turns, not its answer.
-            history.append((role, content, True, node["span_id"]))
+            history.append(Turn(role, content, True, node["span_id"], _moment(node, closing=True)))
     return [{"type": "message", "role": role, "name": name, "content": content, **call,
              **({"success": False, "error": failure or operation} if failure is not None else {}),
              **_base(node, depth, closing=True)}]
@@ -399,7 +459,7 @@ def _events(nodes: dict[str, dict[str, Any]], children: dict[str | None, list[st
     export whose parent references form a cycle still reports each of its spans once.
     """
     timed: list[tuple[int, int, dict[str, Any]]] = []
-    history: list[tuple[str, str, bool, str]] = []
+    history: list[Turn] = []
     visited: set[str] = set()
     clock = 0
     for root in order:
