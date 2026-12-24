@@ -4,7 +4,7 @@ Two [refund traces](trace_analytics.md) end with the same reply. One agent issue
 
 ## First run
 
-Use a fresh environment with Python 3.12. Install the optional runtime, then download the six files into an empty directory. Review the [model card](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct) and license before use. The runner verifies each file and performs inference offline.
+The optional interpretability runtime requires Python 3.11 or newer. This example uses a fresh environment with Python 3.12. Install the optional runtime, then download the six files into an empty directory. Review the [model card](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct) and license before use. The runner verifies each file and performs inference offline.
 
 ```sh
 pip install 'vectoryai[interpret]'

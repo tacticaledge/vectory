@@ -32,7 +32,7 @@ The Python package includes a CLI and a local Streamlit interface. Run `vectory 
 
 [Explore the interactive Qwen experiment](https://vectoryai.com/interpretability/) · [Read the refund case study](https://vectoryai.com/blog/activation-patching-refund-approval/)
 
-[Investigate a refund decision locally](docs/interpretability.md) with paired prompts and activation patching on a pinned Qwen checkpoint. Inspect signed effects, controls and exclusions in Error Analysis.
+[Investigate a refund decision locally](docs/interpretability.md) with paired prompts and activation patching on a pinned Qwen checkpoint. Inspect signed effects, controls and exclusions in Error Analysis. The optional `vectoryai[interpret]` runtime requires Python 3.11 or newer.
 
 ## Trace analytics
 
