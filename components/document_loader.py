@@ -78,7 +78,7 @@ def _load_otlp(data) -> pd.DataFrame:
 
 def load_json(content: bytes) -> pd.DataFrame:
     """Load JSON or JSONL into DataFrame."""
-    text = content.decode("utf-8")
+    text = content.decode("utf-8-sig")
 
     # Try JSONL first (one object per line)
     lines = text.strip().split("\n")

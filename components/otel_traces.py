@@ -25,6 +25,49 @@ SPAN_FIELDS = ("startTimeUnixNano", "start_time_unix_nano", "endTimeUnixNano",
                "end_time_unix_nano")
 
 
+class Usage(TypedDict):
+    input_tokens: int
+    output_tokens: int
+
+
+class Totals(Usage):
+    calls_with_usage: int
+    calls_without_usage: int
+
+
+class TraceEvent(TypedDict, total=False):
+    type: str
+    span_id: str
+    parent_span_id: str | None
+    depth: int
+    timestamp: str | None
+    role: str
+    captured_role: str
+    content: str
+    operation: str | None
+    model: str | None
+    usage: Usage | None
+    output_index: int
+    possible_replay_of_span: str
+    message_metadata: dict[str, Any]
+    name: str | None
+    id: str | None
+    input: Any
+    output: Any
+    success: bool | None
+    error: str
+
+
+class TraceRecord(TypedDict):
+    trace_id: str
+    model: str | None
+    input: str | None
+    output: str | None
+    events: list[TraceEvent]
+    usage: Totals | None
+    metadata: dict[str, Any]
+
+
 class SpanNode(TypedDict):
     span_id: str
     parent: str
@@ -177,17 +220,17 @@ def _messages(value: Any) -> list[dict[str, Any]]:
     for item in value:
         role = item.get("role") if isinstance(item, dict) else None
         content = _message_text(item) if isinstance(item, dict) else _as_text(item)
-        if content:
+        if content or isinstance(item, dict):
             messages.append({
                 "role": role.strip().casefold() if isinstance(role, str) and role.strip() else "unknown",
                 "content": content,
-                **{key: item[key] for key in ("index", "choice_index", "finish_reason", "name", "tool_call_id")
+                **{key: item[key] for key in ("index", "choice_index", "finish_reason", "name", "tool_call_id", "parts")
                    if isinstance(item, dict) and key in item},
             })
     return messages
 
 
-def _usage(attributes: dict[str, Any]) -> dict[str, int] | None:
+def _usage(attributes: dict[str, Any]) -> Usage | None:
     """Billed tokens for one call, or None when the span did not report them.
 
     A span that reported one side only counts as unreported, because half a call
@@ -455,7 +498,7 @@ def _replayed(history: list[Turn], turns: list[tuple[str, str]], ancestors: set[
 
 
 def _opening_events(node: SpanNode, depth: int, history: list[Turn],
-                    ancestors: set[str]) -> list[dict[str, Any]]:
+                    ancestors: set[str]) -> list[TraceEvent]:
     """Events recorded when a span opens: a tool call, or the input turns of one call."""
     attributes = node["attributes"]
     span_name = _label(node["span"], "name")
@@ -500,7 +543,7 @@ def _opening_events(node: SpanNode, depth: int, history: list[Turn],
     return events
 
 
-def _closing_events(node: SpanNode, depth: int, history: list[Turn]) -> list[dict[str, Any]]:
+def _closing_events(node: SpanNode, depth: int, history: list[Turn]) -> list[TraceEvent]:
     """Events recorded when a span ends: the tool result, or the reply the call returned.
 
     A reply is the work the span finished, so it is recorded at the span end, after
@@ -553,7 +596,7 @@ def _closing_events(node: SpanNode, depth: int, history: list[Turn]) -> list[dic
 
 
 def _events(nodes: dict[str, SpanNode], children: dict[str | None, list[str]],
-            order: list[str]) -> list[dict[str, Any]]:
+            order: list[str]) -> list[TraceEvent]:
     """Order boundaries before replay detection so concurrent branches share a timeline.
 
     An untimed end inherits the latest descendant boundary for ordering only.
@@ -601,7 +644,7 @@ def _events(nodes: dict[str, SpanNode], children: dict[str | None, list[str]],
     return events
 
 
-def _totals(events: list[dict[str, Any]]) -> dict[str, int] | None:
+def _totals(events: list[TraceEvent]) -> Totals | None:
     """Sum reported token usage, or None when no model call reported any.
 
     A positive ``calls_without_usage`` makes the totals a lower bound, so a partly
@@ -624,7 +667,20 @@ def _shared(attributes: list[dict[str, Any]], *keys: str) -> str | None:
     return next((label for item in attributes if (label := _label(item, *keys))), None)
 
 
-def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] | None:
+def _answer_text(event: TraceEvent) -> str | None:
+    """Return text only. A tool request or non-text part is never a final answer."""
+    parts = event.get("message_metadata", {}).get("parts")
+    if parts is None:
+        return event["content"] or None
+    if not isinstance(parts, list):
+        parts = [parts]
+    if any(not isinstance(part, dict) or part.get("type") != "text"
+           or not isinstance(part.get("content"), str) for part in parts):
+        return None
+    return event["content"] or None
+
+
+def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | None:
     nodes = _nodes(entries)
     retained = {span_id for span_id, node in nodes.items() if node["operation"]}
     if not retained:
@@ -644,7 +700,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
         answered = [e for e in agents if e["depth"] == 0]
     else:
         answered = [e for e in events if e.get("operation") in REPLY_OPERATIONS and e["depth"] == 0]
-    candidates = [e["content"] for e in answered
+    candidates = [_answer_text(e) for e in answered
                   if e.get("captured_role", e["role"]) in ("assistant", "agent", "model")]
     unique = len({e["span_id"] for e in answered}) == 1 and len(candidates) == 1
     answer = (candidates[0] or None) if unique else None
@@ -666,7 +722,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
     }
 
 
-def convert_otel_spans(payload: Any) -> list[dict[str, Any]]:
+def convert_otel_spans(payload: Any) -> list[TraceRecord]:
     """Convert OTLP JSON spans carrying GenAI attributes into Vectory trace records.
 
     One record per trace id, in the order the traces first appear. Spans without
@@ -683,7 +739,7 @@ def convert_otel_spans(payload: Any) -> list[dict[str, Any]]:
     return [record for record in records if record]
 
 
-def summarize_import(records: list[dict[str, Any]]) -> dict[str, int]:
+def summarize_import(records: list[TraceRecord]) -> dict[str, int]:
     """Count what was converted, including the model calls that reported no usage."""
     events = [event for record in records for event in record["events"]]
     return {

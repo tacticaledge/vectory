@@ -711,5 +711,22 @@ def test_concurrent_drafts_are_unselected_and_missing_usage_cannot_reduce_totals
                                "calls_with_usage": 1, "calls_without_usage": 1}
 
 
+@pytest.mark.parametrize("alternatives", [
+    [{"role": "assistant", "content": "draft"}, {"role": "assistant", "content": ""}],
+    [{"role": "assistant", "parts": [{"type": "tool_call", "name": "refund", "arguments": {}}]}],
+])
+def test_empty_alternatives_and_tool_requests_are_not_final_answers(alternatives):
+    from components.document_loader import load_json
+
+    item = span("answer", end=1, **{"gen_ai.operation.name": "chat",
+                                    "gen_ai.output.messages": alternatives})
+    raw = json.dumps(item).encode("utf-8-sig")
+    row = load_json(raw).iloc[0]
+    assert row["output"] is None
+    assert len(row["events"]) == len(alternatives)
+    if "parts" in alternatives[0]:
+        assert row["events"][0]["message_metadata"]["parts"] == alternatives[0]["parts"]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
