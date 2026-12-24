@@ -14,16 +14,22 @@ from typing import Any, NamedTuple
 GENAI_PREFIX = "gen_ai."
 TOOL_OPERATION = "execute_tool"
 AGENT_OPERATIONS = ("invoke_agent", "create_agent")
-# The keys that hold spans at each OTLP nesting level, plus a bare span list.
+# The keys that hold spans at each OTLP nesting level. A bare ``spans`` list is
+# checked separately, since an ordinary record may use that name for its own data.
 SPAN_KEYS = ("resourceSpans", "resource_spans", "scopeSpans", "scope_spans",
-             "instrumentationLibrarySpans", "spans")
+             "instrumentationLibrarySpans")
+# Fields an OTLP span carries beside its ids, which an evaluation record does not.
+SPAN_FIELDS = ("startTimeUnixNano", "start_time_unix_nano", "endTimeUnixNano",
+               "end_time_unix_nano", "parentSpanId", "parent_span_id", "kind")
 
 
 class Turn(NamedTuple):
     """One turn of the conversation the import has already recorded.
 
     ``reply`` marks a turn a call returned, which only that call could have produced,
-    and ``moment`` is when the span reported it, or None when it reported no time.
+    ``conversation`` is the conversation the span reported it under, or None when it
+    reported none, and ``moment`` is when the span reported it, or None when it
+    reported no time.
     """
 
     role: str
@@ -31,6 +37,7 @@ class Turn(NamedTuple):
     reply: bool
     span_id: str
     moment: int | None
+    conversation: str | None
 
 
 def _integer(value: Any) -> int | None:
@@ -240,13 +247,30 @@ def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
         yield payload, resource or {}
 
 
+def _is_span(payload: Any) -> bool:
+    """True for one OTLP span: a span id and a trace id beside a span's own fields.
+
+    An evaluation record that happens to carry a ``span_id`` or ``trace_id`` column is
+    not an export, so the span shape has to be present before the importer claims it.
+    """
+    return (isinstance(payload, dict)
+            and bool(_field(payload, "spanId", "span_id"))
+            and bool(_field(payload, "traceId", "trace_id"))
+            and any(key in payload for key in SPAN_FIELDS))
+
+
 def is_span_payload(payload: Any) -> bool:
     """True when a payload holds OTLP spans: an export, a nesting level, or one span."""
     if isinstance(payload, list):
         return bool(payload) and all(is_span_payload(item) for item in payload)
     if not isinstance(payload, dict):
         return False
-    return any(key in payload for key in SPAN_KEYS) or bool(_field(payload, "spanId", "span_id"))
+    if any(key in payload for key in SPAN_KEYS):
+        return True
+    spans = payload.get("spans")
+    if isinstance(spans, list) and spans and all(_is_span(span) for span in spans):
+        return True
+    return _is_span(payload)
 
 
 def check_span_payloads(payloads: list[Any]) -> bool:
@@ -363,6 +387,17 @@ def _prior(history: list[Turn], start: int | None) -> list[Turn]:
     return prior
 
 
+def _same_conversation(turn: Turn, conversation: str | None) -> bool:
+    """Whether a recorded turn can be history for a call in ``conversation``.
+
+    Replay happens inside one conversation, so two conversations that repeat the same
+    text are not each other's history. A span that reported no conversation id places
+    no turn outside the call's conversation, so only two reported ids that differ rule
+    a replay out.
+    """
+    return turn.conversation is None or conversation is None or turn.conversation == conversation
+
+
 def _replayed(history: list[Turn], turns: list[tuple[str, str]], ancestors: set[str]) -> int:
     """How many leading turns of a call the history already records as a replay.
 
@@ -370,7 +405,8 @@ def _replayed(history: list[Turn], turns: list[tuple[str, str]], ancestors: set[
     counts when something establishes the replay: a captured reply inside it, which
     only an earlier call in the same conversation could have produced, or an
     enclosing span that recorded those turns before handing them down. Repeated text
-    on independent spans is kept as the separate turns the spans captured.
+    on independent spans is kept as the separate turns the spans captured, and the
+    caller passes only the history of the conversation this call reported.
     """
     for count in range(min(len(history), len(turns)), 0, -1):
         overlap = history[-count:]
@@ -396,11 +432,14 @@ def _opening_events(node: dict[str, Any], depth: int, history: list[Turn],
         return [{**call, **_base(node, depth)}]
     events = []
     start = _moment(node)
+    conversation = _label(attributes, "gen_ai.conversation.id")
     turns = [(message["role"], message["content"])
              for message in _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt"))]
-    # A later call replays the history of an earlier one; record that prefix once.
-    for role, content in turns[_replayed(_prior(history, start), turns, ancestors):]:
-        history.append(Turn(role, content, False, node["span_id"], start))
+    # A later call replays the history of an earlier one in the same conversation;
+    # record that prefix once.
+    recorded = _prior([turn for turn in history if _same_conversation(turn, conversation)], start)
+    for role, content in turns[_replayed(recorded, turns, ancestors):]:
+        history.append(Turn(role, content, False, node["span_id"], start, conversation))
         events.append({"type": "message", "role": role, "content": content, **_base(node, depth)})
     return events
 
@@ -439,7 +478,8 @@ def _closing_events(node: dict[str, Any], depth: int, history: list[Turn]) -> li
         if content:
             # The model's own reply is part of the history the next call replays. An
             # agent reply is not: the calls it drove replay the turns, not its answer.
-            history.append(Turn(role, content, True, node["span_id"], _moment(node, closing=True)))
+            history.append(Turn(role, content, True, node["span_id"], _moment(node, closing=True),
+                                _label(attributes, "gen_ai.conversation.id")))
     return [{"type": "message", "role": role, "name": name, "content": content, **call,
              **({"success": False, "error": failure or operation} if failure is not None else {}),
              **_base(node, depth, closing=True)}]
@@ -522,11 +562,12 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> dict[str, Any] |
     resource = next((nodes[span_id]["resource"] for span_id in ranked if nodes[span_id]["resource"]), {})
     asked = [event for event in events if event.get("role") == "user" and event.get("content")]
     # The answer under review is the outermost agent's reply when an agent was
-    # instrumented, since a nested model reply is intermediate work.
-    agents = [event for event in events if event.get("role") == "agent" and event.get("content")]
+    # instrumented, since a nested model reply is intermediate work. An agent whose
+    # reply was not captured leaves the answer unknown rather than borrowing one.
+    agents = [event for event in events if event.get("role") == "agent"]
     if agents:
         outermost = min(event["depth"] for event in agents)
-        answered = [event for event in agents if event["depth"] == outermost]
+        answered = [event for event in agents if event["depth"] == outermost and event.get("content")]
     else:
         answered = [event for event in events if "usage" in event and event.get("content")]
     metadata = {

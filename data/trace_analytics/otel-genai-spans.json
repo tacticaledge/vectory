@@ -20,6 +20,7 @@
               "attributes": [
                 {"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}},
                 {"key": "gen_ai.agent.name", "value": {"stringValue": "refund-assistant"}},
+                {"key": "gen_ai.output.messages", "value": {"stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"Order R17 shipped on 3 May, so you can still refund it until 17 May.\"}]}]"}},
                 {"key": "gen_ai.provider.name", "value": {"stringValue": "demo-provider"}},
                 {"key": "gen_ai.conversation.id", "value": {"stringValue": "conversation-4821"}}
               ]

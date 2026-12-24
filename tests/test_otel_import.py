@@ -232,6 +232,54 @@ def test_overlapping_sibling_calls_keep_input_a_later_reply_only_seems_to_replay
     ]
 
 
+def test_turns_of_another_conversation_are_not_a_replay():
+    first = span("s1", start=1, end=2, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.conversation.id": "conversation-1",
+        "gen_ai.input.messages": messages("user", "hi"),
+        "gen_ai.output.messages": messages("assistant", "hello"),
+    })
+    second = span("s2", start=3, end=4, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.conversation.id": "conversation-2",
+        "gen_ai.input.messages": json.dumps([
+            {"role": "user", "parts": [{"type": "text", "content": "hi"}]},
+            {"role": "assistant", "parts": [{"type": "text", "content": "hello"}]},
+            {"role": "user", "parts": [{"type": "text", "content": "thanks"}]},
+        ]),
+        "gen_ai.output.messages": messages("assistant", "bye"),
+    })
+    events = convert_otel_spans([first, second])[0]["events"]
+
+    # The second conversation repeats the text of the first one, so its captured turns
+    # are kept instead of being discarded as history the first call already recorded.
+    assert [(event["span_id"], event["content"]) for event in events] == [
+        ("s1", "hi"), ("s1", "hello"),
+        ("s2", "hi"), ("s2", "hello"), ("s2", "thanks"), ("s2", "bye"),
+    ]
+
+
+def test_an_uncaptured_agent_answer_leaves_the_output_unknown():
+    agent = span("t1", start=1, end=9, name="agent", **{
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": "refund-assistant",
+        "gen_ai.input.messages": messages("user", "Refund order R17?"),
+    })
+    nested = span("t2", parent="t1", start=2, end=5, **{
+        "gen_ai.operation.name": "chat", "gen_ai.request.model": "demo-v1",
+        "gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 4,
+        "gen_ai.output.messages": messages("assistant", "Let me check the order first."),
+    })
+    record = convert_otel_spans([agent, nested])[0]
+
+    # The agent span captured no answer, and the nested reply is intermediate work,
+    # so the answer under review stays unknown rather than borrowing that reply.
+    assert record["output"] is None
+    assert [event["content"] for event in record["events"]] == [
+        "Refund order R17?", "Let me check the order first.", "",
+    ]
+
+
 def test_the_agent_reply_is_the_record_output():
     agent = span("i1", start=1, name="agent", **{
         "gen_ai.operation.name": "invoke_agent",
@@ -418,6 +466,30 @@ def test_uploading_a_mixed_file_is_rejected_instead_of_dropping_records():
     # A file of ordinary records still loads one row per record.
     frame = load_json(("\n".join(lines[1:]) + "\n").encode("utf-8"))
     assert list(frame["input"]) == [record["input"] for record in records]
+
+
+def test_ordinary_records_that_mention_spans_still_load_as_records():
+    from components.document_loader import load_json
+
+    # An evaluation row may carry its own span columns; only an OTLP export is converted.
+    rows = [{"input": "Where is order R17?", "output": "It ships today.",
+             "trace_id": "trace-1", "span_id": "span-1"},
+            {"input": "Refund order R17?", "output": "Refunded.",
+             "trace_id": "trace-2", "span_id": "span-2", "spans": ["lookup_order"]}]
+
+    frame = load_json(json.dumps(rows).encode("utf-8"))
+    assert list(frame["span_id"]) == ["span-1", "span-2"]
+
+    lines = load_json(("\n".join(json.dumps(row) for row in rows) + "\n").encode("utf-8"))
+    assert list(lines["input"]) == [row["input"] for row in rows]
+    assert list(load_json(json.dumps(rows[0]).encode("utf-8"))["span_id"]) == ["span-1"]
+
+    # A bare nesting level of real spans is still converted.
+    level = {"spans": [span("u1", end=2, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.output.messages": messages("assistant", "Imported."),
+    })]}
+    assert list(load_json(json.dumps(level).encode("utf-8"))["output"]) == ["Imported."]
 
 
 def test_cli_refuses_a_mixed_file_instead_of_dropping_records(tmp_path, capsys):
