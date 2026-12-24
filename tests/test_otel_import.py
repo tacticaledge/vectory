@@ -51,19 +51,21 @@ def test_nested_gen_ai_spans_convert_to_ordered_events():
         "provider": "demo-provider",
         "conversation_id": "conversation-4821",
     }
+    # Captured input opens a span and the reply closes it, so the agent answers after
+    # the calls it drove rather than before them.
     assert [(event["type"], event.get("role"), event["depth"]) for event in record["events"]] == [
-        ("message", "agent", 0),
         ("message", "user", 1),
         ("message", "assistant", 1),
         ("tool_call", None, 1),
         ("tool_result", None, 1),
         ("message", "assistant", 1),
+        ("message", "agent", 0),
     ]
-    assert record["events"][0]["name"] == "refund-assistant"
-    assert record["events"][3]["timestamp"] == "2024-06-03T16:00:00.500000Z"
-    assert record["events"][4]["timestamp"] == "2024-06-03T16:00:00.900000Z"
+    assert record["events"][-1]["name"] == "refund-assistant"
+    assert record["events"][2]["timestamp"] == "2024-06-03T16:00:00.500000Z"
+    assert record["events"][3]["timestamp"] == "2024-06-03T16:00:00.900000Z"
     # The uninstrumented HTTP span is dropped, and its gen_ai child keeps the agent as parent.
-    assert record["events"][-1]["parent_span_id"] == record["events"][0]["span_id"]
+    assert record["events"][4]["parent_span_id"] == record["events"][-1]["span_id"]
     assert "complete" not in record
 
 
@@ -166,6 +168,39 @@ def test_a_turn_repeating_earlier_text_is_kept():
     ]
 
 
+def test_independent_spans_keep_turns_that_only_repeat_earlier_text():
+    # Neither call captured a reply, so nothing establishes that the second call
+    # replayed the first turn rather than capturing a separate one.
+    first = span("n1", start=1, end=2, **{"gen_ai.operation.name": "chat",
+                                          "gen_ai.input.messages": messages("user", "yes")})
+    second = span("n2", start=3, end=4, **{"gen_ai.operation.name": "chat",
+                                           "gen_ai.input.messages": messages("user", "yes")})
+    events = convert_otel_spans([first, second])[0]["events"]
+
+    assert [(event["role"], event["content"], event["span_id"]) for event in events
+            if event["content"]] == [("user", "yes", "n1"), ("user", "yes", "n2")]
+
+
+def test_sibling_calls_sharing_a_prompt_keep_their_own_turns():
+    agent = span("o1", start=1, end=9, **{"gen_ai.operation.name": "invoke_agent",
+                                          "gen_ai.agent.name": "planner"})
+    drafts = [span(f"o{index}", parent="o1", start=index, end=index + 1, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.input.messages": json.dumps([
+            {"role": "system", "parts": [{"type": "text", "content": "Draft a reply."}]},
+            {"role": "user", "parts": [{"type": "text", "content": "Refund order R17?"}]},
+        ]),
+    }) for index in (2, 4)]
+    events = convert_otel_spans([agent, *drafts])[0]["events"]
+
+    # Two sampled drafts received the same prompt; both spans keep the turns they captured.
+    assert [(event["role"], event["content"], event["span_id"]) for event in events
+            if event["content"]] == [
+        ("system", "Draft a reply.", "o2"), ("user", "Refund order R17?", "o2"),
+        ("system", "Draft a reply.", "o4"), ("user", "Refund order R17?", "o4"),
+    ]
+
+
 def test_the_agent_reply_is_the_record_output():
     agent = span("i1", start=1, name="agent", **{
         "gen_ai.operation.name": "invoke_agent",
@@ -185,16 +220,44 @@ def test_the_agent_reply_is_the_record_output():
     assert record["input"] == "Refund order R17?"
     # The nested model reply is intermediate work, not the answer under review.
     assert record["output"] == "Refund issued for order R17."
-    # The agent span replies at its start, before the call it drove; the nested call
-    # replays the user turn the agent already recorded.
+    # The agent answers after the call it drove; the nested call replays the user turn
+    # the enclosing agent span already recorded.
     assert [event["content"] for event in record["events"]] == [
-        "Refund order R17?", "Refund issued for order R17.", "Let me check the order first.",
+        "Refund order R17?", "Let me check the order first.", "Refund issued for order R17.",
     ]
 
 
+def test_an_agent_answer_follows_the_nested_tool_result():
+    agent = span("m1", start=1000, end=9000, name="agent", **{
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": "refund-assistant",
+        "gen_ai.input.messages": messages("user", "Refund order R17?"),
+        "gen_ai.output.messages": messages("assistant", "Refund issued for order R17."),
+    })
+    tool = span("m2", parent="m1", start=2000, end=6000, **{
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "issue_refund",
+        "gen_ai.tool.call.id": "call_31",
+        "gen_ai.tool.call.result": "posted",
+    })
+    events = convert_otel_spans([agent, tool])[0]["events"]
+
+    # The answer is the work the agent span finished, so it is timed at the span end,
+    # after the tool call and result that produced it.
+    assert [(event["type"], event.get("role")) for event in events] == [
+        ("message", "user"), ("tool_call", None), ("tool_result", None), ("message", "agent"),
+    ]
+    assert events[0]["timestamp"] == "1970-01-01T00:00:00.000001Z"
+    assert events[2]["timestamp"] == "1970-01-01T00:00:00.000006Z"
+    assert events[3]["timestamp"] == "1970-01-01T00:00:00.000009Z"
+    # The nesting is still readable from the spans the events name.
+    assert events[1]["parent_span_id"] == "m1" and events[3]["span_id"] == "m1"
+
+
 def test_overlapping_tool_spans_keep_application_order():
-    agent = span("j1", start=1, **{"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "planner",
-                                   "gen_ai.output.messages": messages("assistant", "Checking both orders.")})
+    agent = span("j1", start=1, end=8, **{"gen_ai.operation.name": "invoke_agent",
+                                          "gen_ai.agent.name": "planner",
+                                          "gen_ai.output.messages": messages("assistant", "Checking both orders.")})
     slow = span("j2", parent="j1", start=2, end=7, **{"gen_ai.operation.name": "execute_tool",
                                                       "gen_ai.tool.name": "lookup_order",
                                                       "gen_ai.tool.call.id": "call_a"})
@@ -203,9 +266,10 @@ def test_overlapping_tool_spans_keep_application_order():
                                                        "gen_ai.tool.call.id": "call_b"})
     events = convert_otel_spans([agent, slow, quick])[0]["events"]
 
+    # The tool that finishes first reports first, and the agent reply closes the trace.
     assert [(event["type"], event.get("id")) for event in events] == [
-        ("message", None), ("tool_call", "call_a"), ("tool_call", "call_b"),
-        ("tool_result", "call_b"), ("tool_result", "call_a"),
+        ("tool_call", "call_a"), ("tool_call", "call_b"), ("tool_result", "call_b"),
+        ("tool_result", "call_a"), ("message", None),
     ]
 
 
@@ -237,10 +301,10 @@ def test_malformed_resource_metadata_does_not_crash_the_import(tmp_path):
 
 
 def test_every_span_is_reported_once_despite_a_parent_cycle():
-    first = span("g1", parent="g2", start=1, **{"gen_ai.operation.name": "chat",
-                                                "gen_ai.output.messages": messages("assistant", "First.")})
-    second = span("g2", parent="g1", start=2, **{"gen_ai.operation.name": "chat",
-                                                 "gen_ai.output.messages": messages("assistant", "Second.")})
+    first = span("g1", parent="g2", start=1, end=3, **{"gen_ai.operation.name": "chat",
+                                                       "gen_ai.output.messages": messages("assistant", "First.")})
+    second = span("g2", parent="g1", start=2, end=4, **{"gen_ai.operation.name": "chat",
+                                                        "gen_ai.output.messages": messages("assistant", "Second.")})
     events = convert_otel_spans({"resourceSpans": [{"scopeSpans": [{"spans": [first, second]}]}]})[0]["events"]
 
     assert [event["content"] for event in events] == ["First.", "Second."]
@@ -276,11 +340,15 @@ def test_cli_converts_an_export_discover_accepts(tmp_path, capsys):
     assert main(["trace-import", str(export)]) == 0
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == records
 
+    if os.name == "posix":
+        # Captured prompts and tool content stay readable by their owner only.
+        assert traces.stat().st_mode & 0o077 == 0
+
     assert main(["discover", str(traces), "--workspace", str(tmp_path / "review"), "--sample-size", "3"]) == 0
     samples = json.loads((tmp_path / "review" / "samples.json").read_text(encoding="utf-8"))
     assert len(samples) == 3
     reviewed = json.loads((tmp_path / "review" / "records.jsonl").read_text(encoding="utf-8").splitlines()[0])
-    assert reviewed["events"][3]["name"] == "lookup_order"
+    assert reviewed["events"][2]["name"] == "lookup_order"
 
 
 def test_uploading_an_otlp_export_loads_one_row_per_trace():
@@ -289,7 +357,7 @@ def test_uploading_an_otlp_export_loads_one_row_per_trace():
     frame = load_json(SPANS.read_bytes())
 
     assert list(frame["trace_id"]) == [TRACE_ID]
-    assert frame["events"][0][3]["id"] == "call_8f21"
+    assert frame["events"][0][2]["id"] == "call_8f21"
     with pytest.raises(ValueError, match="gen_ai attributes"):
         load_json(json.dumps({"resourceSpans": []}).encode("utf-8"))
 
@@ -302,7 +370,23 @@ def test_uploading_otlp_jsonl_loads_one_row_per_trace():
 
     # A multi-line export is converted like the CLI does, not read as one row per payload.
     assert list(frame["trace_id"]) == [f"{index:032x}" for index in range(3)]
-    assert frame["events"][0][3]["id"] == "call_8f21"
+    assert frame["events"][0][2]["id"] == "call_8f21"
+
+
+def test_uploading_a_mixed_file_is_rejected_instead_of_dropping_records():
+    from components.document_loader import load_json
+
+    records = [{"input": "Where is order R17?", "output": "It ships today."},
+               {"input": "Refund order R17?", "output": "Refunded."}]
+    lines = [json.dumps(exported_spans()), *(json.dumps(record) for record in records)]
+
+    # Converting the file would silently drop the ordinary rows, so it is refused.
+    with pytest.raises(ValueError, match="mixes OTLP span payloads"):
+        load_json(("\n".join(lines) + "\n").encode("utf-8"))
+
+    # A file of ordinary records still loads one row per record.
+    frame = load_json(("\n".join(lines[1:]) + "\n").encode("utf-8"))
+    assert list(frame["input"]) == [record["input"] for record in records]
 
 
 def test_cli_refuses_to_overwrite_the_export(tmp_path):

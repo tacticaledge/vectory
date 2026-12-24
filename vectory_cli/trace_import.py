@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from components.eval_workflow.workspace import save_jsonl_records
 from components.otel_traces import convert_otel_spans, summarize_import
 
 
@@ -45,11 +46,13 @@ def run(args):
     records = convert_otel_spans(_payload(args.input))
     if not records:
         raise ValueError("No spans with gen_ai attributes were found in the export")
-    lines = "".join(json.dumps(record) + "\n" for record in records)
     if not args.out:
-        print(lines, end="")
+        print("".join(json.dumps(record) + "\n" for record in records), end="")
         return 0
-    args.out.write_text(lines, encoding="utf-8")
+    # Written like every other Vectory artifact: atomically, and readable only by the
+    # owner, since the converted records carry whatever prompt and tool content the
+    # export captured.
+    save_jsonl_records(args.out, records)
     counts = summarize_import(records)
     print(f"Converted {counts['traces']} trace(s) into {counts['events']} event(s): {args.out}")
     print(f"{counts['model_calls']} model call(s) and {counts['tool_calls']} tool call(s).")
