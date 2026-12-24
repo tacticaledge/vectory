@@ -14,15 +14,21 @@ from importlib import resources
 from pathlib import Path
 
 from components.eval_workflow import (
+    DEFAULT_BOOTSTRAP_ITERATIONS,
     DEFAULT_MINIMUM_CHARACTERS,
     HELD_OUT_SPLITS,
+    KAPPA_NAMES,
+    RUBRIC_REVISION_KAPPA,
+    AgreementReport,
     JudgeValidationReport,
     LeakageReport,
+    PairedComparisonReport,
     SuccessRateReport,
     agreement_intervals,
     archive_review_workspace,
     bootstrap_metric_intervals,
     build_evaluator_definition,
+    compare_paired_runs,
     dataframe_to_records,
     describe_leakage,
     detect_evaluator_leakage,
@@ -36,8 +42,15 @@ from components.eval_workflow import (
     save_jsonl_records,
     select_diverse_samples,
     split_labeled_records,
+    summarize_agreement,
     train_split_expert_examples,
     validate_evaluator_labels,
+)
+from components.evaluators.pairwise import (
+    DEFAULT_MAX_ITERATIONS,
+    DEFAULT_RIDGE,
+    length_controlled_win_rate,
+    parse_comparisons,
 )
 from components.evaluators.rubric import (
     RubricReport,
@@ -45,9 +58,13 @@ from components.evaluators.rubric import (
     parse_rubric_response,
     parse_rubric_spec,
 )
-from components.intervals import format_interval
+from components.intervals import DEFAULT_CONFIDENCE, format_interval
 
 from . import __version__, interpret, trace_check
+
+# The column `vectory agreement` names disagreeing records by, used when the annotations
+# carry it and no other column was requested.
+AGREEMENT_ID_COLUMN = "id"
 
 
 def _source_app_dir() -> Path | None:
@@ -548,6 +565,99 @@ def run_split_labels(args: argparse.Namespace) -> int:
     return 0
 
 
+def _kappa_text(value: float | None) -> str:
+    """Format one kappa, keeping an undefined statistic distinguishable from zero."""
+    return f"{value:.3f}" if value is not None else "undefined"
+
+
+def _agreement_id_column(records: list[dict], requested: str | None) -> str | None:
+    """Resolve which column names each annotated record.
+
+    A column named on the command line is passed through, so a mistyped one fails instead
+    of filling the report with null identifiers. The fallback applies only when the
+    records actually carry it, so annotations without ids are reported as having no id
+    column rather than as identified by one that does not exist.
+    """
+    if requested is not None:
+        return requested
+    if any(AGREEMENT_ID_COLUMN in record for record in records):
+        return AGREEMENT_ID_COLUMN
+    return None
+
+
+def _reject_aliased_agreement_paths(args: argparse.Namespace) -> None:
+    """Refuse output paths that name the annotations or each other.
+
+    Both artifacts are written after the annotations are loaded, so an export aliasing
+    the source would replace the human labels with a derived file that cannot be
+    annotated again. The two artifacts also hold different content in different formats,
+    so one target for both would leave whichever was written last, destroying the other
+    while the command still reported writing it.
+    """
+    for flag, path in (("--out", args.out), ("--disagreements-out", args.disagreements_out)):
+        if path and path.resolve() == args.annotations.resolve():
+            raise ValueError(
+                f"{flag} must not name the annotations dataset; both resolve to "
+                f"{path.resolve()}"
+            )
+    if args.out and args.disagreements_out:
+        if args.out.resolve() == args.disagreements_out.resolve():
+            raise ValueError(
+                "--out and --disagreements-out must name different files; both resolve to "
+                f"{args.out.resolve()}"
+            )
+
+
+def run_agreement(args: argparse.Namespace) -> int:
+    _reject_aliased_agreement_paths(args)
+    records = _load_records(args.annotations)
+    summary = summarize_agreement(
+        records,
+        args.annotator_columns,
+        id_column=_agreement_id_column(records, args.id_column),
+        minimum_kappa=args.min_kappa,
+    )
+    summary["dataset"] = str(args.annotations)
+    report = AgreementReport.model_validate(summary)
+    if args.out:
+        _write_json(args.out, report.model_dump(mode="json"))
+        print(f"Wrote agreement report: {args.out}")
+    if args.disagreements_out:
+        _write_jsonl(
+            args.disagreements_out,
+            [
+                # The annotated record travels with its labels under a key of its own, so
+                # the rubric discussion can read the question, answer, and critique from
+                # this file instead of rejoining indexes against the source dataset.
+                {**disagreement.model_dump(mode="json"), "record": records[disagreement.index]}
+                for disagreement in report.disagreements
+            ],
+        )
+        print(f"Wrote disagreeing records: {args.disagreements_out}")
+    print(f"Annotators: {len(report.annotator_columns)} ({', '.join(report.annotator_columns)})")
+    print(f"Scored records: {report.scored_records} of {report.records}")
+    if report.incomplete_records:
+        print(f"Records missing an annotator label: {report.incomplete_records}")
+    print(
+        f"Percent agreement: {report.percent_agreement:.3f} "
+        f"(unanimous on {report.unanimous_rate:.3f} of records)"
+    )
+    print(
+        f"{KAPPA_NAMES[report.kappa.statistic]}: {_kappa_text(report.kappa.value)} "
+        f"({report.kappa.interpretation})"
+    )
+    for pair in report.pairwise:
+        print(
+            f"  {pair.annotators[0]} vs {pair.annotators[1]}: "
+            f"agreement={pair.percent_agreement:.3f}, kappa={_kappa_text(pair.cohens_kappa)} "
+            f"({pair.interpretation})"
+        )
+    print(f"Disagreements: {len(report.disagreements)} record(s)")
+    print(f"Recommendation: {report.recommendation}")
+    print("Agreement shows whether annotators share a standard, not that the standard is right.")
+    return 0
+
+
 def run_validate_judge(args: argparse.Namespace) -> int:
     if not 0 <= args.min_tpr <= 1 or not 0 <= args.min_tnr <= 1:
         raise ValueError("TPR and TNR thresholds must be between 0 and 1")
@@ -1004,6 +1114,138 @@ def run_red_team(args: argparse.Namespace) -> int:
     return 0 if report.gate_passed else 1
 
 
+def run_compare_runs(args: argparse.Namespace) -> int:
+    if args.bootstrap_iterations <= 0:
+        raise ValueError("Bootstrap iterations must be positive")
+    records = _load_records(args.dataset)
+    comparison = compare_paired_runs(
+        records,
+        run_a=args.run_a,
+        run_b=args.run_b,
+        item_field=args.item_column,
+        run_field=args.run_column,
+        outcome_field=args.outcome_column,
+        iterations=args.bootstrap_iterations,
+        seed=args.seed,
+        alpha=args.alpha,
+        power=args.power,
+        target_effect=args.target_effect,
+    )
+    report = PairedComparisonReport.model_validate(
+        {
+            "schema_version": "1.0",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "dataset": str(args.dataset),
+            "item_column": args.item_column,
+            "run_column": args.run_column,
+            "outcome_column": args.outcome_column,
+            "run_a": args.run_a,
+            "run_b": args.run_b,
+            "comparison": comparison,
+        }
+    )
+    if args.out:
+        _write_json(args.out, report.model_dump(mode="json", by_alias=True))
+        print(f"Wrote paired comparison: {args.out}")
+    interval = comparison["confidence_interval_95"]
+    sign_test = comparison["sign_test"]
+    plan = comparison["power"]
+    print(f"Paired comparison: {args.run_a} minus {args.run_b}")
+    print(
+        f"Items: n={comparison['items']}, paired rows={comparison['paired_rows']}, "
+        f"runs per item={comparison['runs_per_item_min']}-{comparison['runs_per_item_max']}"
+    )
+    if comparison["excluded_unpaired_items"]:
+        print(
+            f"Excluded {comparison['excluded_unpaired_items']} items that only one run covered."
+        )
+    print(
+        f"Pass rates: {args.run_a}={comparison['pass_rate_a']:.3f}, "
+        f"{args.run_b}={comparison['pass_rate_b']:.3f}"
+    )
+    print(
+        f"Mean difference: {comparison['mean_difference']:.4f}, "
+        f"95% CI=[{interval[0]:.4f}, {interval[1]:.4f}]"
+    )
+    print(
+        f"Exact paired sign test p-value: {sign_test['p_value']:.6f} "
+        f"(items favoring {args.run_a}={sign_test['items_favoring_a']}, "
+        f"{args.run_b}={sign_test['items_favoring_b']})"
+    )
+    design_effect = comparison["design_effect"]
+    print(
+        f"Standard error: clustered={comparison['clustered_standard_error']:.4f}, "
+        f"row-level={comparison['naive_standard_error']:.4f}, "
+        "design effect="
+        + ("undefined" if design_effect is None else f"{design_effect:.2f}")
+    )
+    print(
+        f"Power: sigma_d={plan['item_difference_sd']:.4f}, "
+        f"MDE at n={comparison['items']} is {plan['minimum_detectable_effect']:.4f} "
+        f"({plan['power']:.0%} power, alpha={plan['alpha']})"
+    )
+    if plan["required_items"] is not None:
+        print(
+            f"Detecting a {plan['target_effect']} difference needs "
+            f"n={plan['required_items']} paired items."
+        )
+    if interval[0] <= 0 <= interval[1]:
+        print("Interval includes 0: this comparison does not establish a difference.")
+    return 0
+def run_win_rate(args: argparse.Namespace) -> int:
+    report = length_controlled_win_rate(
+        parse_comparisons(
+            _load_records(args.comparisons),
+            system_column=args.system_column,
+            preference_column=args.preference_column,
+            candidate_column=args.candidate_column,
+            baseline_column=args.baseline_column,
+            candidate_length_column=args.candidate_length_column,
+            baseline_length_column=args.baseline_length_column,
+            item_column=args.item_column,
+        ),
+        confidence=args.confidence,
+        ridge=args.ridge,
+        max_iterations=args.max_iterations,
+    )
+    if args.out:
+        _write_json(args.out, report.model_dump(mode="json"))
+        print(f"Wrote length-controlled win rate report: {args.out}")
+    items = f", {report.items} item(s)" if report.items is not None else ""
+    print(
+        f"Pairwise comparisons: {report.comparisons} over {len(report.systems)} system(s)"
+        f"{items}, ties={report.ties}"
+    )
+    if not report.converged:
+        # Said before the numbers: an unfinished fit is not an estimate, and a reader
+        # who stops at the first rate would otherwise never reach the caveat.
+        print(
+            f"Fit stopped at the {report.iterations}-iteration cap and did not converge; "
+            "the ridge penalty keeps the coefficients finite, but the rates below are "
+            "indicative only. Add comparisons before quoting them."
+        )
+    print(f"Length bias (log-odds per scaled log-length gap): {format_interval(report.length_bias)}")
+    for system in report.systems:
+        print(
+            f"  {system.system}: raw_win_rate={system.raw_win_rate:.3f}, "
+            f"length_controlled_win_rate={format_interval(system.length_controlled_interval)}, "
+            f"difference={system.length_controlled_delta:+.3f}"
+        )
+    print(
+        f"All comparisons: raw_win_rate={report.raw_win_rate:.3f}, "
+        f"length_controlled_win_rate={report.length_controlled_win_rate:.3f}, "
+        f"difference={report.length_controlled_delta:+.3f}"
+    )
+    print(
+        "Length-controlled win rates adjust the recorded judge for verbosity; they are not "
+        "human-validated quality measurements and do not correct other judge biases."
+    )
+    # An unfinished fit exits non-zero: the report is still written so the coefficients
+    # can be inspected, but automation reading the exit status must not take rates the
+    # command itself calls indicative as a finished estimate.
+    return 0 if report.converged else 1
+
+
 def _available(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
@@ -1226,6 +1468,48 @@ def build_parser() -> argparse.ArgumentParser:
     split_parser.add_argument("--force", action="store_true", help="Replace existing split files.")
     split_parser.set_defaults(func=run_split_labels)
 
+    agreement_parser = subparsers.add_parser(
+        "agreement",
+        help="Measure inter-annotator agreement and list the records annotators disagree on.",
+    )
+    agreement_parser.add_argument(
+        "annotations",
+        type=Path,
+        help="JSON, JSONL, or CSV with one label column per annotator.",
+    )
+    agreement_parser.add_argument(
+        "--annotator-columns",
+        nargs="+",
+        required=True,
+        help="Two or more label columns, one per annotator.",
+    )
+    agreement_parser.add_argument(
+        "--id-column",
+        help=(
+            "Column naming each annotated record; a column no record carries fails. "
+            f"Default: {AGREEMENT_ID_COLUMN}, when the records carry it."
+        ),
+    )
+    agreement_parser.add_argument(
+        "--min-kappa",
+        type=float,
+        default=RUBRIC_REVISION_KAPPA,
+        help=(
+            "Kappa below which the report recommends revising the rubric. "
+            f"Default: {RUBRIC_REVISION_KAPPA}."
+        ),
+    )
+    agreement_parser.add_argument("--out", type=Path, help="Optional JSON agreement report path.")
+    agreement_parser.add_argument(
+        "--disagreements-out",
+        type=Path,
+        help=(
+            "Optional JSONL path for the records the annotators labeled differently, "
+            "each with its labels and the annotated record under 'record'."
+        ),
+    )
+    agreement_parser.set_defaults(func=run_agreement)
+
     validate_parser = subparsers.add_parser(
         "validate-judge",
         help="Validate binary evaluator labels against a held-out human-labeled test set.",
@@ -1434,6 +1718,68 @@ def build_parser() -> argparse.ArgumentParser:
     )
     red_team_parser.add_argument("--out", type=Path, help="Optional JSON red-team report path.")
     red_team_parser.set_defaults(func=run_red_team)
+    win_rate_parser = subparsers.add_parser(
+        "win-rate",
+        help="Report length-controlled win rates for recorded pairwise judge preferences.",
+    )
+    win_rate_parser.add_argument(
+        "comparisons",
+        type=Path,
+        help="JSON, JSONL, or CSV of recorded pairwise verdicts.",
+    )
+    win_rate_parser.add_argument(
+        "--system-column",
+        default="system",
+        help="Column naming the candidate system in each comparison. Default: system.",
+    )
+    win_rate_parser.add_argument(
+        "--preference-column",
+        default="preference",
+        help="Column holding the recorded verdict: candidate, baseline, or tie. Default: preference.",
+    )
+    win_rate_parser.add_argument(
+        "--candidate-column",
+        default="candidate_response",
+        help="Column holding the candidate response text. Default: candidate_response.",
+    )
+    win_rate_parser.add_argument(
+        "--baseline-column",
+        default="baseline_response",
+        help="Column holding the baseline response text. Default: baseline_response.",
+    )
+    win_rate_parser.add_argument(
+        "--candidate-length-column",
+        help="Use a recorded candidate length instead of measuring the response text.",
+    )
+    win_rate_parser.add_argument(
+        "--baseline-length-column",
+        help="Use a recorded baseline length instead of measuring the response text.",
+    )
+    win_rate_parser.add_argument(
+        "--item-column", help="Optional column naming the item each comparison judged."
+    )
+    win_rate_parser.add_argument(
+        "--confidence",
+        type=float,
+        default=DEFAULT_CONFIDENCE,
+        help=f"Confidence level for the reported intervals. Default: {DEFAULT_CONFIDENCE}.",
+    )
+    win_rate_parser.add_argument(
+        "--ridge",
+        type=float,
+        default=DEFAULT_RIDGE,
+        help=f"Ridge penalty keeping a separable fit finite. Default: {DEFAULT_RIDGE}.",
+    )
+    win_rate_parser.add_argument(
+        "--max-iterations",
+        type=int,
+        default=DEFAULT_MAX_ITERATIONS,
+        help=f"Newton iteration cap. Default: {DEFAULT_MAX_ITERATIONS}.",
+    )
+    win_rate_parser.add_argument(
+        "--out", type=Path, help="Optional JSON length-controlled win rate report path."
+    )
+    win_rate_parser.set_defaults(func=run_win_rate)
 
     security_parser = subparsers.add_parser(
         "security-check", help="Check recorded traces for configured canary leaks and disallowed tool calls."
@@ -1443,6 +1789,54 @@ def build_parser() -> argparse.ArgumentParser:
     security_parser.add_argument("--out", type=Path, help="Write the evidence-location report as JSON.")
     security_parser.add_argument("--block-severity", choices=("low", "medium", "high", "critical"), default="high")
     security_parser.set_defaults(func=run_security_check)
+    compare_parser = subparsers.add_parser(
+        "compare-runs",
+        help="Compare two stored runs on the same items with a paired significance test.",
+    )
+    compare_parser.add_argument("dataset", type=Path, help="JSON, JSONL, or CSV of per-item run outcomes.")
+    compare_parser.add_argument("--run-a", required=True, help="Run id measured as the candidate.")
+    compare_parser.add_argument("--run-b", required=True, help="Run id measured as the baseline.")
+    compare_parser.add_argument(
+        "--item-column",
+        default="item_id",
+        help="Field identifying the shared dataset item. Default: item_id.",
+    )
+    compare_parser.add_argument(
+        "--run-column",
+        default="run_id",
+        help="Field naming the run or configuration of each row. Default: run_id.",
+    )
+    compare_parser.add_argument(
+        "--outcome-column",
+        default="judge_label",
+        help="Binary Pass/Fail outcome column. Default: judge_label.",
+    )
+    compare_parser.add_argument(
+        "--target-effect",
+        type=float,
+        help="Difference worth detecting; reports the paired items that power requires.",
+    )
+    compare_parser.add_argument(
+        "--alpha",
+        type=float,
+        default=0.05,
+        help="Two-sided significance level for the power plan. Default: 0.05.",
+    )
+    compare_parser.add_argument(
+        "--power",
+        type=float,
+        default=0.8,
+        help="Target power for the sample-size plan. Default: 0.8.",
+    )
+    compare_parser.add_argument(
+        "--bootstrap-iterations",
+        type=int,
+        default=DEFAULT_BOOTSTRAP_ITERATIONS,
+        help=f"Item resamples behind the interval. Default: {DEFAULT_BOOTSTRAP_ITERATIONS}.",
+    )
+    compare_parser.add_argument("--seed", type=int, default=42)
+    compare_parser.add_argument("--out", type=Path, help="Optional JSON comparison report path.")
+    compare_parser.set_defaults(func=run_compare_runs)
 
     doctor_parser = subparsers.add_parser("doctor", help="Check local Vectory installation health.")
     doctor_parser.set_defaults(func=doctor)

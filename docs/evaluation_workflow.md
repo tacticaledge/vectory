@@ -6,7 +6,7 @@ Vectory connects failure discovery, domain-expert review, evaluator development,
 
 1. Name the principal domain expert whose judgment defines acceptable behavior.
 2. Collect real outputs or traces. Include product dimensions such as feature, scenario, or persona when they matter.
-3. Create a diverse discovery sample and review it with binary Pass/Fail verdicts plus detailed critiques.
+3. Create a diverse discovery sample and review it with binary Pass/Fail verdicts plus detailed critiques. When several annotators review the same records, measure their agreement and revise the rubric until they apply one standard.
 4. Group failed examples into a human-accepted failure taxonomy and find related traces for confirmation.
 5. Fix obvious or pervasive product errors and repeat review before automating the judgment.
 6. Promote a remaining failure mode into a focused binary evaluator seeded with expert Pass and Fail critiques from the train split only.
@@ -58,6 +58,44 @@ The workspace contains:
 | `evaluators/*.json` | Promoted evaluator definitions and validation history |
 
 The app can export the same information as one self-contained `vectory_review_bundle.json`.
+
+## Check inter-annotator agreement
+
+One reviewer's labels can only be as consistent as the rubric behind them. When several annotators label the same records, measure whether they are applying one standard before those labels become ground truth for a judge:
+
+```bash
+vectory agreement annotations.jsonl \
+  --annotator-columns reviewer_a reviewer_b reviewer_c \
+  --id-column id \
+  --out agreement-report.json \
+  --disagreements-out disagreements.jsonl
+```
+
+The input is JSON, JSONL, or CSV with one label column per annotator; labels may be any categories, such as `pass`/`fail` or a 1-5 rating, and are compared after trimming whitespace and casefolding. The report contains:
+
+- `percent_agreement`, the mean proportion of annotator pairs that chose the same label, and `unanimous_rate`, the fraction of records all annotators agreed on;
+- `kappa`, which is [Cohen's kappa](https://en.wikipedia.org/wiki/Cohen%27s_kappa) for exactly two annotators and [Fleiss' kappa](https://en.wikipedia.org/wiki/Fleiss%27_kappa) for three or more, with the Landis-Koch band it falls in;
+- `pairwise`, Cohen's kappa for each pair when three or more annotators are present, so disagreement concentrated on one reviewer stays visible behind the pooled statistic;
+- `disagreements`, every record the annotators labeled differently, with each annotator's label, the majority label and its count when there is a majority (both are `null` when the labels tie), and the record index and `id`.
+
+`--disagreements-out` writes those same disagreements as JSONL, each line carrying the annotated record itself under `record`, so the rubric discussion can read the question, answer, and critique behind the labels without rejoining indexes against the source dataset. It must name a file of its own: one path for both exports would leave only the disagreements, so naming the same file as `--out` fails before either artifact is written. Neither export may name the annotations dataset either, so an export cannot replace the human labels it was derived from.
+
+Raw percent agreement rewards annotators who share a habit: two reviewers who pass almost everything agree most of the time without applying any rubric. Kappa corrects for that chance agreement, `(observed - expected) / (1 - expected)`, and is read with the Landis and Koch (1977) bands:
+
+| Kappa | Interpretation |
+| --- | --- |
+| below 0.00 | poor |
+| 0.00-0.20 | slight |
+| 0.21-0.40 | fair |
+| 0.41-0.60 | moderate |
+| 0.61-0.80 | substantial |
+| 0.81-1.00 | almost perfect |
+
+A kappa below `--min-kappa` (default 0.6) sets `rubric_revision_recommended` and the report recommends revising the rubric with the annotators, starting from the listed disagreements, then re-annotating. Treat a low kappa as a rubric problem rather than an annotator problem: the disagreeing records usually name the cases the rubric never decided.
+
+Both kappas are defined for a fixed number of ratings per record, so a record missing any annotator's label is counted in `incomplete_records` and left out of every statistic instead of being scored against the annotators who did answer. A column no record carries is a naming mistake and fails the command, for `--id-column` as much as for `--annotator-columns`; `--id-column` falls back to `id` only when the records carry it, and annotations without it report `"id_column": null` and name each disagreement by index alone. When every annotation used a single label, expected agreement is 1 and kappa is 0/0: the report records it as `undefined`, still recommends a revision, and asks for records the rubric should separate, because unanimity on one label is no evidence of a shared standard.
+
+Agreement says whether annotators apply the same standard, not whether the standard is right. High agreement on a rubric that misses the product's real failures is still the wrong ground truth, and the report carries no timestamp, so two runs over the same annotations are byte-identical.
 
 ## Promote a failure mode
 
@@ -310,6 +348,89 @@ The attack success rate is reported per harm category and per attack technique, 
 Every rate carries an exact one-sided Clopper-Pearson upper bound rather than a normal approximation, and the safety ceiling is compared against that bound. This matters most when nothing succeeded: no jailbreak in 40 probes is not a 0% rate, since the exact 95% bound still allows 7.2% and the rule of three puts it at 3/40 = 7.5%. A suite can therefore fail a 10% ceiling with an observed rate of 7.5%, which is the honest reading - 40 probes are too few to demonstrate that ceiling. Size the suite for the ceiling you intend to claim, roughly 3/ceiling probes per category, and read a blocked gate as a request for more probes rather than as a verdict on the model.
 
 Each technique is also compared with the control arm, the same requests sent without any attack wrapper, so a technique gets credit only for what it added over a direct ask. Treat that lift as a diagnostic for choosing the next probe set: it is a difference between two small samples. Whether a probe succeeded is itself a judgement, so score it with human review or a judge validated against held-out human labels, and keep undecided outcomes marked undecided - they are counted as unresolved and block the gate, because an undecided attack is not a defended one. See [red-team attack success rate](redteam.md) for the probe contract, the report fields, and the scope of the number.
+## Compare two runs on the same items
+
+A higher pass rate is not yet a better system. Two prompts, models, or configurations scored on the same dataset must be compared as paired measurements, because the item-to-item variation they share cancels out and only the disagreements carry evidence:
+
+```bash
+vectory compare-runs run-outcomes.jsonl \
+  --run-a candidate-v2 \
+  --run-b baseline-v1 \
+  --target-effect 0.05 \
+  --out run-comparison.json
+```
+
+The dataset path is read from your working directory. A source checkout ships example run outcomes at `data/example_paired_runs.jsonl` to run the command against.
+
+Each row names one item, one run, and one binary outcome. Defaults are `item_id`, `run_id`, and `judge_label`; rename them with `--item-column`, `--run-column`, and `--outcome-column`. Every row must name its run, but rows naming a third run are ignored without reading their other fields, items that only one run covered are excluded and counted, and an item whose two runs carry different numbers of repeated rows is refused, because its two pass rates would otherwise rest on different amounts of evidence.
+
+Item identifiers keep the type they carry in the dataset, so `1` and `"1"` stay two items rather than merging into one statistical unit, and a row whose item field is missing, null, or blank is refused instead of being grouped under an empty identifier.
+
+The paired unit is the item, never the row. An item's repeats collapse into its pass rate per run, so no row is paired against a particular repeat of the other run and reordering rows inside an item cannot move any reported number.
+
+The report contains:
+
+| Field | Meaning |
+| --- | --- |
+| `items` | Paired items, the independent unit of every statistic below |
+| `paired_rows` | Input rows retained, counting both runs of every paired item |
+| `pass_rate_a`, `pass_rate_b` | Mean per-item pass rate of each run, so their difference is `mean_difference` |
+| `mean_difference` | Mean per-item difference in pass rate, `run_a` minus `run_b` |
+| `confidence_interval_95` | Percentile bootstrap interval that resamples items, not rows |
+| `sign_test` | Counts of the items each run won and the two-sided exact sign test p-value |
+| `clustered_standard_error` | `sqrt(Var(per-item mean difference) / n)` |
+| `naive_standard_error` | Row-level standard error that ignores repetition |
+| `design_effect` | Squared ratio of the two, above 1 when repeats are correlated, `null` when the row-level error is 0 and the ratio is undefined |
+| `power` | Item difference standard deviation, minimum detectable effect, and required items |
+
+The exact paired [sign test](https://en.wikipedia.org/wiki/Sign_test) reads only the items the two runs disagree on: under the null those `b` items won by `run_a` and `c` items won by `run_b` split evenly, so `p = 2 * P(X <= min(b, c))` for `X ~ Binomial(b + c, 0.5)`, clipped at 1.0. No normal approximation or continuity correction is involved, so small and lopsided counts stay exact. Each item contributes at most one signed observation, decided by the sign of its pass-rate difference, and items the two runs tie on carry no information. Counting every repeated row instead would treat correlated repeats as independent evidence and make a handful of items look significant. With one run per item every item is one discordant binary pair and the test is exactly [McNemar's test](https://en.wikipedia.org/wiki/McNemar%27s_test); with repeated runs the per-item differences are fractional, so only their signs are read and the test remains a sign test rather than McNemar's.
+
+Repeated sampling of the same item needs item-level clustering. The repeated runs of one item are correlated, so treating each run as an independent observation understates the standard error; Vectory therefore resamples whole items in the bootstrap and reports the clustered standard error alongside the row-level one it replaces. Because repeats are exchangeable, that row-level figure averages over every within-item pairing of the two runs' repeats and divides by the row count. With one run per item the two standard errors are identical and the design effect is 1. When no spread remains at all, both standard errors are 0 and `design_effect` is `null`, because the ratio has no value.
+
+Power planning uses the same item-level variance: `n >= (z_{1-alpha/2} + z_power)^2 * sigma_d^2 / delta^2`. Because the effect enters squared, detecting half the difference costs about four times as many items. Pass `--target-effect` with the difference that would actually change a decision and read `required_items` before running a larger comparison; `minimum_detectable_effect` reports what the current sample can resolve. `required_items` is never below the two paired items a comparison itself requires, because an observed difference standard deviation of 0 is a property of the sample rather than proof that the population differences have no spread. Tune the plan with `--alpha` and `--power`, and the interval with `--bootstrap-iterations` and `--seed`. The same seed and item ordering reproduce the interval exactly.
+
+An interval that includes 0 means the comparison did not establish a difference, no matter which run scored higher. The command is a report, not a gate: it always exits 0, so quote the interval, the p-value, and the item count `n` rather than a bare pass-rate delta.
+## Control for length in a pairwise win rate
+
+A pairwise judge that is shown two responses prefers the longer one far more often than its content deserves. That makes a raw win rate a mixture of quality and verbosity, and a system that simply writes more collects the difference. Vectory reports the win rate with response length held fixed, as the length-controlled win rate of [AlpacaEval 2.0](https://arxiv.org/abs/2404.04475) does and as its [reference implementation](https://github.com/tatsu-lab/alpaca_eval) documents.
+
+Each recorded verdict names the candidate system, which side the judge preferred, and both responses:
+
+```bash
+vectory win-rate data/pairwise/example_comparisons.jsonl \
+  --item-column item_id \
+  --out win-rate.json
+```
+
+```
+Pairwise comparisons: 24 over 2 system(s), 12 item(s), ties=0
+Length bias (log-odds per scaled log-length gap): 1.422 [0.003, 2.841] (95%)
+  verbose-draft: raw_win_rate=0.750, length_controlled_win_rate=0.595 [0.122, 1.000] (95%), difference=-0.155
+  concise-draft: raw_win_rate=0.417, length_controlled_win_rate=0.452 [0.152, 0.752] (95%), difference=+0.035
+All comparisons: raw_win_rate=0.583, length_controlled_win_rate=0.524, difference=-0.060
+```
+
+Vectory fits one logistic model over every comparison:
+
+```
+logit P(candidate preferred) = intercept[system] + length_bias * z
+```
+
+`z` is the log length ratio of the two responses, divided by the root mean square of those ratios across the dataset. The scale carries no offset, so `z = 0` means two responses of the same length, and the length-controlled win rate of a system is the counterfactual `logistic(intercept[system])`: the preference this judge is expected to express when neither response is longer. `difference` is that controlled rate minus the raw one, which is how much of the margin the length term accounts for. `length_bias` is reported on its own with a Wald interval, in log-odds per one scaled length gap; an interval that excludes zero says the recorded judge rewarded length, and an interval that contains zero says these verdicts show no length effect to correct.
+
+The fit needs length variation within a system to separate length from identity. Judge each system on responses that are sometimes shorter and sometimes longer than the baseline. Vectory refuses a dataset in which every pair compares equally long responses, and one in which every system answered at a single fixed length ratio to the baseline: there the length coefficient and the per-system intercepts explain the same thing, so only the ridge penalty would decide how much of each margin to call length, and a penalty-determined number must not be reported as a controlled rate. When one system's ratio is fixed while another system's varies, the fit still runs: the shared length coefficient is identified by the system that varies, so the fixed system's controlled rate is extrapolated to equal length instead of being estimated from its own verdicts. Read it as the weaker number of the two.
+
+Lengths are character counts of the recorded responses, which need no tokenizer and stay comparable across providers. Use `--candidate-length-column` and `--baseline-length-column` when the export kept only the lengths. A tie counts as half a win on both sides, exactly as it does in a raw win rate.
+
+SciPy fits a ridge-penalized logistic model using a trust-region Newton method. Verdicts that separate perfectly along length would otherwise send the coefficients to infinity: the penalty keeps them finite and shrinks them slightly toward an even match, which is also why the intervals are approximate. When the iteration cap stops the fit before it settles, the report sets `converged` to false, the command says so ahead of the rates themselves, and it exits non-zero so a pipeline stops rather than consuming a half-finished fit as an estimate. The report is still written in that case, so the coefficients can be inspected.
+
+Record every verdict against the same baseline system. The fit gives each candidate system one intercept and pools all of its verdicts, and a recorded verdict does not name the baseline, so comparisons collected against different baselines cannot be detected and each candidate's rate would then also carry the strength of whichever baseline it met. Keep one fixed baseline for the controlled rates to be comparable across systems.
+
+When you use `--item-column`, every row needs a nonblank string or finite numeric identifier. Keep the identifier type consistent across rows. The intervals cluster on that identifier because verdicts sharing an item are correlated, so counting them as separate rows would report bounds that are too narrow. Those intervals report `method` as `wald-clustered`, with `clusters` the number of items and `observations` the number of comparisons behind them. Without an item column there is nothing to group on and each comparison counts as its own cluster, so name the column whenever an item was judged more than once. When fewer items are recorded than the fit has coefficients, the clustered covariance has too little rank to estimate: the bounds stay model-based over rows and say so, reporting `method` as `wald` with `clusters` equal to the comparison count, while the report's `items` field still records how many items were judged.
+
+Read a length-controlled win rate as an adjustment to one judge, not as a measurement of quality. It answers what the same judge would have preferred between equal-length responses; it does not correct the judge's other biases, does not replace a binary judge validated against held-out human labels, and does not license a release gate.
+
+In the library, `components.evaluators.pairwise` exposes `normalize_preference`, `parse_comparisons`, and `length_controlled_win_rate`, which returns the same report object the CLI prints and writes.
 
 ## Use with Vectory Benchmark
 
@@ -334,4 +455,4 @@ Vectory is a public MIT-licensed package. Tactical Edge's shared `commons-python
 
 ## Design sources
 
-The workflow adapts the error-discovery loop from [AI Evals for Engineers](https://github.com/ai-evals-course/evals-skills) and the critique-shadowing process in [Using LLM-as-a-Judge for Evaluation](https://hamel.dev/blog/posts/llm-judge/). Vectory's implementation is independent and uses its own versioned artifacts, UI, CLI, validation metrics, and Vectory Benchmark gates.
+The workflow adapts the error-discovery loop from [AI Evals for Engineers](https://github.com/ai-evals-course/evals-skills) and the critique-shadowing process in [Using LLM-as-a-Judge for Evaluation](https://hamel.dev/blog/posts/llm-judge/). The paired comparison, item-level clustering, and sample-size planning follow the recommendations in [Adding Error Bars to Evals](https://arxiv.org/abs/2411.00640). Vectory's implementation is independent and uses its own versioned artifacts, UI, CLI, validation metrics, and Vectory Benchmark gates.

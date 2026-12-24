@@ -16,10 +16,11 @@ The Python package includes a CLI and a local Streamlit interface. Run `vectory 
 
 - **📊 Dataset Management** - Upload JSON, CSV, or PDF files. Automatic column detection and mapping.
 - **🤖 LLM-as-Judge** - Run critique-first binary judges by default, score weighted checklist rubrics per criterion, import promoted failure-mode evaluators, and retain exploratory 1–5 scoring for compatibility. Optionally record a probability-weighted score beside each verdict to separate tied items. Each run records per-row token usage and list-price cost, including cache reads and reasoning tokens.
+- **⚖️ Length-Controlled Win Rates** - Aggregate recorded pairwise judge preferences into win rates that hold response length fixed, with the fitted length bias, its 95% interval, and how much of each raw margin was verbosity.
 - **📏 Rule-Based Metrics** - Calculate BLEU, ROUGE, exact match, Levenshtein similarity, and regex patterns.
 - **🔍 Error Analysis** - Review diverse trace samples, capture expert Pass/Fail critiques, discover failure modes, find related examples, and promote focused evaluators.
 - **🔎 RAG Metrics** - Score retrieval rankings with precision@k, recall@k, MRR, and NDCG@k from the app or `vectory rag`, plus context relevance, faithfulness, and answer completeness.
-- **👤 Human Evaluation** - Rate outputs manually with customizable scales and criteria.
+- **👤 Human Evaluation** - Rate outputs manually with customizable scales and criteria, and check whether several annotators share one standard with `vectory agreement`: percent agreement, Cohen's or Fleiss' kappa, and the records they disagree on.
 - **🏆 MTEB Leaderboard** - View embedding model benchmarks from the Massive Text Embedding Benchmark.
 - **🧪 Custom Benchmarks** - Prepare organization datasets and run optional local embedding model comparisons.
 - **🧭 Vectory Benchmark** - Score submitted agent traces for task success, reality sampling, tool discipline, recovery, control, turn efficiency, and proof grounding.
@@ -31,7 +32,7 @@ The Python package includes a CLI and a local Streamlit interface. Run `vectory 
 
 [Explore the interactive Qwen experiment](https://vectoryai.com/interpretability/) · [Read the refund case study](https://vectoryai.com/blog/activation-patching-refund-approval/)
 
-[Investigate a refund decision locally](docs/interpretability.md) with paired prompts and activation patching on a pinned Qwen checkpoint. Inspect signed effects, controls and exclusions in Error Analysis.
+[Investigate a refund decision locally](docs/interpretability.md) with paired prompts and activation patching on a pinned Qwen checkpoint. Inspect signed effects, controls and exclusions in Error Analysis. The optional `vectoryai[interpret]` runtime requires Python 3.11 or newer.
 
 ## Trace analytics
 
@@ -61,6 +62,17 @@ vectory discover traces.jsonl \
   --sample-size 30 \
   --dimension-fields feature scenario persona
 ```
+
+When several annotators review the same records, check that they share one standard before their labels become ground truth:
+
+```bash
+vectory agreement annotations.jsonl \
+  --annotator-columns reviewer_a reviewer_b reviewer_c \
+  --out agreement-report.json \
+  --disagreements-out disagreements.jsonl
+```
+
+Each record carries one label column per annotator. The report gives percent agreement, Cohen's kappa for two annotators or Fleiss' kappa for three or more, the Landis-Koch band the value falls in, and every record the annotators labeled differently. A kappa below 0.6 recommends revising the rubric and re-annotating instead of building a judge on labels the reviewers do not agree on. A source checkout can run the same command on the bundled `data/agreement/example_annotations.jsonl`.
 
 After expert review and taxonomy acceptance, promote and validate a focused evaluator:
 
@@ -132,6 +144,34 @@ vectory rag data/rag/example_queries.jsonl \
 ```
 
 Each row carries the ids your retriever returned, best first, and the ids a human marked relevant, as a JSON list or a comma-separated string. The report gives precision@k, recall@k, MRR, and NDCG@k over the dataset, and `--scores-out` writes the same metrics per query with the rank of the first relevant hit. Grade a relevant id as `doc:3` to weight it above a `doc:1` in NDCG. The Metrics page scores the same columns of an uploaded dataset and shows both views.
+Compare two stored runs on the same items before calling a change a win or a regression:
+
+```bash
+vectory compare-runs run-outcomes.jsonl \
+  --run-a candidate-v2 \
+  --run-b baseline-v1 \
+  --target-effect 0.05
+```
+
+```text
+Items: n=12, paired rows=48, runs per item=2-2
+Mean difference: 0.3333, 95% CI=[0.0833, 0.5833]
+Exact paired sign test p-value: 0.125000 (items favoring candidate-v2=6, baseline-v1=1)
+Standard error: clustered=0.1421, row-level=0.1153, design effect=1.52
+```
+
+The dataset path is read from your working directory; the output above comes from the example run outcomes a source checkout ships at `data/example_paired_runs.jsonl`.
+
+The comparison pairs the runs item by item, so it reports the mean per-item difference with a 95% bootstrap interval, an exact paired sign test p-value over the items the two runs disagree on, an item-level clustered standard error that accounts for repeated runs of the same item, and how many paired items a target effect would need. Repeated runs of one item count as one paired observation throughout, so repetition sharpens that item's estimate without passing for extra independent evidence.
+When a pairwise judge picked between two responses, report the win rate with response length held fixed instead of the raw one:
+
+```bash
+vectory win-rate data/pairwise/example_comparisons.jsonl \
+  --item-column item_id \
+  --out win-rate.json
+```
+
+Vectory fits one intercept per candidate system plus a shared length coefficient, then reports the win rate the model expects between equal-length responses. The output names the raw win rate, the length-controlled win rate with its 95% interval, and the difference between them, so a margin that was really verbosity is visible rather than implied.
 
 See the [human-grounded evaluation workflow](docs/evaluation_workflow.md) for the app flow, artifact schema, validation metrics, and CI behavior.
 
@@ -558,6 +598,7 @@ vectory/
 │       ├── calibration.py   # Probability-weighted verdict scores
 │       ├── rubric.py        # Checklist rubric scoring
 │       ├── rag_metrics.py   # Retrieval ranking and RAG metrics
+│       ├── pairwise.py      # Length-controlled pairwise win rates
 │       └── metrics.py
 ├── tests/                    # Test suite
 └── data/                     # Sample datasets

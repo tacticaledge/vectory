@@ -22,7 +22,7 @@ def test_cli_version_uses_authoritative_component_version(capsys):
         main(["--version"])
 
     assert error.value.code == 0
-    assert cli_version == component_version == "1.9.1"
+    assert cli_version == component_version == "1.10.0"
     assert capsys.readouterr().out.strip() == f"Vectory CLI {component_version}"
 
 
@@ -1616,6 +1616,241 @@ def test_score_rubric_rejects_rows_without_a_recorded_response(tmp_path, capsys)
         main(["score-rubric", str(responses), "--rubric", str(EXAMPLE_RUBRIC)])
 
     assert "is empty on 1 of 2 rows; the first is row 1" in capsys.readouterr().err
+def test_compare_runs_reports_paired_difference_and_power(tmp_path, capsys):
+    dataset = Path(__file__).resolve().parents[1] / "data" / "example_paired_runs.jsonl"
+    report_path = tmp_path / "comparison.json"
+
+    assert main(
+        [
+            "compare-runs",
+            str(dataset),
+            "--run-a",
+            "candidate-v2",
+            "--run-b",
+            "baseline-v1",
+            "--target-effect",
+            "0.1",
+            "--bootstrap-iterations",
+            "300",
+            "--out",
+            str(report_path),
+        ]
+    ) == 0
+
+    output = capsys.readouterr().out
+    # The fixture ships 48 rows, every one of them paired and retained.
+    assert "Items: n=12, paired rows=48, runs per item=2-2" in output
+    assert "Mean difference: 0.3333, 95% CI=[" in output
+    assert "Exact paired sign test p-value: 0.125000" in output
+    assert "needs n=" in output
+
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    comparison = report["comparison"]
+    assert report["run_a"] == "candidate-v2"
+    assert comparison["items"] == 12
+    # One signed observation per item, not per repeated row: the 24 rows of
+    # 12 items cannot stand in for 24 independent paired observations.
+    assert comparison["sign_test"] == {
+        "paired_items": 12,
+        "items_favoring_a": 6,
+        "items_favoring_b": 1,
+        "p_value": 16 / 128,
+    }
+    assert comparison["confidence_interval_95"][0] > 0
+    assert comparison["clustered_standard_error"] > comparison["naive_standard_error"]
+    assert comparison["power"]["required_items"] >= 1
+
+
+def test_compare_runs_matches_the_documented_example_output(capsys):
+    dataset = Path(__file__).resolve().parents[1] / "data" / "example_paired_runs.jsonl"
+
+    assert main(
+        [
+            "compare-runs",
+            str(dataset),
+            "--run-a",
+            "candidate-v2",
+            "--run-b",
+            "baseline-v1",
+            "--target-effect",
+            "0.05",
+        ]
+    ) == 0
+
+    output = capsys.readouterr().out
+    for line in (
+        "Items: n=12, paired rows=48, runs per item=2-2",
+        "Mean difference: 0.3333, 95% CI=[0.0833, 0.5833]",
+        "Exact paired sign test p-value: 0.125000 "
+        "(items favoring candidate-v2=6, baseline-v1=1)",
+        "Standard error: clustered=0.1421, row-level=0.1153, design effect=1.52",
+    ):
+        assert line in output
+
+
+def test_compare_runs_reports_an_undefined_design_effect_without_spread(tmp_path, capsys):
+    # Every row of every item repeats the same outcomes, so both standard errors
+    # are zero and the reported design effect has no defined value.
+    dataset = tmp_path / "identical.jsonl"
+    dataset.write_text(
+        "\n".join(
+            json.dumps({"item_id": f"item-{index}", "run_id": run, "judge_label": label})
+            for index in range(4)
+            for run, label in (
+                ("candidate", "Pass"),
+                ("candidate", "Pass"),
+                ("baseline", "Fail"),
+                ("baseline", "Fail"),
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "comparison.json"
+
+    assert main(
+        [
+            "compare-runs",
+            str(dataset),
+            "--run-a",
+            "candidate",
+            "--run-b",
+            "baseline",
+            "--target-effect",
+            "0.05",
+            "--bootstrap-iterations",
+            "100",
+            "--out",
+            str(report_path),
+        ]
+    ) == 0
+
+    output = capsys.readouterr().out
+    assert "design effect=undefined" in output
+    # A sample without spread must not plan a comparison the command refuses.
+    assert "needs n=2 paired items" in output
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["comparison"]["design_effect"] is None
+    assert report["comparison"]["power"]["required_items"] == 2
+
+
+EXAMPLE_COMPARISONS = (
+    Path(__file__).resolve().parents[1] / "data" / "pairwise" / "example_comparisons.jsonl"
+)
+
+
+def test_win_rate_prints_raw_controlled_and_difference(tmp_path, capsys):
+    report_path = tmp_path / "win-rate.json"
+
+    assert main(
+        [
+            "win-rate",
+            str(EXAMPLE_COMPARISONS),
+            "--item-column",
+            "item_id",
+            "--out",
+            str(report_path),
+        ]
+    ) == 0
+
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["comparisons"] == 24 and report["items"] == 12
+    assert [system["system"] for system in report["systems"]] == [
+        "verbose-draft",
+        "concise-draft",
+    ]
+    assert report["length_bias"]["low"] > 0
+    # Each item was judged once per system, so the bounds cluster on the 12 items.
+    assert report["length_bias"]["method"] == "wald-clustered"
+    assert report["length_bias"]["clusters"] == 12
+    assert report["length_bias"]["observations"] == 24
+    output = capsys.readouterr().out
+    assert "Pairwise comparisons: 24 over 2 system(s), 12 item(s), ties=0" in output
+    assert "Length bias (log-odds per scaled log-length gap): 1.422 [0.003, 2.841] (95%)" in output
+    assert (
+        "verbose-draft: raw_win_rate=0.750, "
+        "length_controlled_win_rate=0.595 [0.122, 1.000] (95%), difference=-0.155"
+    ) in output
+    assert (
+        "All comparisons: raw_win_rate=0.583, length_controlled_win_rate=0.524, difference=-0.060"
+    ) in output
+    assert "not human-validated quality measurements" in output
+
+
+def test_win_rate_report_is_byte_identical_across_runs(tmp_path):
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+
+    for target in (first, second):
+        assert main(["win-rate", str(EXAMPLE_COMPARISONS), "--out", str(target)]) == 0
+
+    assert first.read_bytes() == second.read_bytes()
+
+
+def test_win_rate_reads_recorded_lengths_and_reports_an_unfinished_fit(tmp_path, capsys):
+    comparisons = tmp_path / "comparisons.jsonl"
+    report_path = tmp_path / "win-rate.json"
+    write_jsonl(
+        comparisons,
+        [
+            {
+                "system": "verbose",
+                "verdict": "candidate" if index % 2 else "baseline",
+                "candidate_chars": 900 if index % 2 else 200,
+                "baseline_chars": 400,
+            }
+            for index in range(20)
+        ],
+    )
+
+    assert main(
+        [
+            "win-rate",
+            str(comparisons),
+            "--preference-column",
+            "verdict",
+            "--candidate-length-column",
+            "candidate_chars",
+            "--baseline-length-column",
+            "baseline_chars",
+            "--ridge",
+            "1e-9",
+            "--max-iterations",
+            "3",
+            "--out",
+            str(report_path),
+        ]
+    # An unfinished fit is not an estimate, so the command fails instead of letting a
+    # pipeline read the exit status as a finished one. The report is still written for
+    # inspection, and it records that the fit did not converge.
+    ) == 1
+
+    assert json.loads(report_path.read_text(encoding="utf-8"))["converged"] is False
+    output = capsys.readouterr().out
+    assert "Fit stopped at the 3-iteration cap and did not converge" in output
+    # The caveat comes before the rates it is about, so a reader who stops at the
+    # first rate has already seen it.
+    assert output.index("did not converge") < output.index("Length bias")
+    assert output.index("did not converge") < output.index("All comparisons:")
+
+
+@pytest.mark.parametrize(
+    "arguments,message",
+    [
+        (["--preference-column", "missing"], "Row 0 has no value in required column 'missing'"),
+        (["--candidate-column", "missing"], "Row 0 has no recorded response in column 'missing'"),
+        (["--preference-column", "question"], "not a usable pairwise comparison"),
+        (["--candidate-length-column", "item_id"], "named for both sides or neither"),
+        (["--confidence", "1.0"], "Confidence must be between 0 and 1"),
+        (["--ridge", "0"], "Ridge penalty must be positive"),
+    ],
+)
+def test_win_rate_rejects_unusable_inputs(capsys, arguments, message):
+    with pytest.raises(SystemExit) as error:
+        main(["win-rate", str(EXAMPLE_COMPARISONS), *arguments])
+
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 if __name__ == "__main__":

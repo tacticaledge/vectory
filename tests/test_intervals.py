@@ -20,6 +20,7 @@ from components.intervals import (
     rate_interval,
     regularized_incomplete_beta,
     rule_of_three_bound,
+    wald_interval,
     wilson_interval,
 )
 
@@ -365,6 +366,24 @@ def test_mean_interval_widens_when_rows_repeat_an_item():
     assert clustered.width > rows.width
 
 
+def test_wald_interval_is_symmetric_around_the_estimate():
+    interval = wald_interval(2.0, 0.5, clusters=100, observations=100)
+
+    assert interval.point == 2.0
+    assert interval.low == pytest.approx(2.0 - NormalDist().inv_cdf(0.975) * 0.5)
+    assert interval.high == pytest.approx(2.0 + NormalDist().inv_cdf(0.975) * 0.5)
+    assert interval.method == "wald"
+    assert interval.resamples == 0
+    # A caller that can cluster its standard error only sometimes names which one
+    # these bounds came from.
+    assert (
+        wald_interval(2.0, 0.5, method="wald-clustered", clusters=10, observations=100).method
+        == "wald-clustered"
+    )
+    # A known standard error of zero is a point, not a missing interval.
+    assert wald_interval(2.0, 0.0, clusters=1, observations=1).width == 0.0
+
+
 def test_format_interval_renders_point_bounds_and_confidence():
     assert format_interval(wilson_interval(8, 10)) == "0.800 [0.490, 0.943] (95%)"
     assert format_interval(wilson_interval(8, 10).model_dump()) == "0.800 [0.490, 0.943] (95%)"
@@ -388,3 +407,7 @@ def test_invalid_interval_inputs_are_rejected():
         rate_interval([])
     with pytest.raises(ValueError):
         rate_interval([True, False], item_ids=["a"])
+    with pytest.raises(ValueError):
+        wald_interval(1.0, -0.1, clusters=10, observations=10)
+    with pytest.raises(ValueError):
+        wald_interval(float("nan"), 0.1, clusters=10, observations=10)
