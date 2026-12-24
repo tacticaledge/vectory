@@ -17,6 +17,9 @@ from components.eval_workflow import (
     DEFAULT_BOOTSTRAP_ITERATIONS,
     DEFAULT_MINIMUM_CHARACTERS,
     HELD_OUT_SPLITS,
+    KAPPA_NAMES,
+    RUBRIC_REVISION_KAPPA,
+    AgreementReport,
     JudgeValidationReport,
     LeakageReport,
     PairedComparisonReport,
@@ -39,6 +42,7 @@ from components.eval_workflow import (
     save_jsonl_records,
     select_diverse_samples,
     split_labeled_records,
+    summarize_agreement,
     train_split_expert_examples,
     validate_evaluator_labels,
 )
@@ -57,6 +61,10 @@ from components.evaluators.rubric import (
 from components.intervals import DEFAULT_CONFIDENCE, format_interval
 
 from . import __version__, interpret, trace_check
+
+# The column `vectory agreement` names disagreeing records by, used when the annotations
+# carry it and no other column was requested.
+AGREEMENT_ID_COLUMN = "id"
 
 
 def _source_app_dir() -> Path | None:
@@ -554,6 +562,99 @@ def run_split_labels(args: argparse.Namespace) -> int:
     _write_json(args.out / "split_manifest.json", manifest)
     print(f"Wrote disjoint stratified splits to: {args.out}")
     print(json.dumps(manifest["counts"], sort_keys=True))
+    return 0
+
+
+def _kappa_text(value: float | None) -> str:
+    """Format one kappa, keeping an undefined statistic distinguishable from zero."""
+    return f"{value:.3f}" if value is not None else "undefined"
+
+
+def _agreement_id_column(records: list[dict], requested: str | None) -> str | None:
+    """Resolve which column names each annotated record.
+
+    A column named on the command line is passed through, so a mistyped one fails instead
+    of filling the report with null identifiers. The fallback applies only when the
+    records actually carry it, so annotations without ids are reported as having no id
+    column rather than as identified by one that does not exist.
+    """
+    if requested is not None:
+        return requested
+    if any(AGREEMENT_ID_COLUMN in record for record in records):
+        return AGREEMENT_ID_COLUMN
+    return None
+
+
+def _reject_aliased_agreement_paths(args: argparse.Namespace) -> None:
+    """Refuse output paths that name the annotations or each other.
+
+    Both artifacts are written after the annotations are loaded, so an export aliasing
+    the source would replace the human labels with a derived file that cannot be
+    annotated again. The two artifacts also hold different content in different formats,
+    so one target for both would leave whichever was written last, destroying the other
+    while the command still reported writing it.
+    """
+    for flag, path in (("--out", args.out), ("--disagreements-out", args.disagreements_out)):
+        if path and path.resolve() == args.annotations.resolve():
+            raise ValueError(
+                f"{flag} must not name the annotations dataset; both resolve to "
+                f"{path.resolve()}"
+            )
+    if args.out and args.disagreements_out:
+        if args.out.resolve() == args.disagreements_out.resolve():
+            raise ValueError(
+                "--out and --disagreements-out must name different files; both resolve to "
+                f"{args.out.resolve()}"
+            )
+
+
+def run_agreement(args: argparse.Namespace) -> int:
+    _reject_aliased_agreement_paths(args)
+    records = _load_records(args.annotations)
+    summary = summarize_agreement(
+        records,
+        args.annotator_columns,
+        id_column=_agreement_id_column(records, args.id_column),
+        minimum_kappa=args.min_kappa,
+    )
+    summary["dataset"] = str(args.annotations)
+    report = AgreementReport.model_validate(summary)
+    if args.out:
+        _write_json(args.out, report.model_dump(mode="json"))
+        print(f"Wrote agreement report: {args.out}")
+    if args.disagreements_out:
+        _write_jsonl(
+            args.disagreements_out,
+            [
+                # The annotated record travels with its labels under a key of its own, so
+                # the rubric discussion can read the question, answer, and critique from
+                # this file instead of rejoining indexes against the source dataset.
+                {**disagreement.model_dump(mode="json"), "record": records[disagreement.index]}
+                for disagreement in report.disagreements
+            ],
+        )
+        print(f"Wrote disagreeing records: {args.disagreements_out}")
+    print(f"Annotators: {len(report.annotator_columns)} ({', '.join(report.annotator_columns)})")
+    print(f"Scored records: {report.scored_records} of {report.records}")
+    if report.incomplete_records:
+        print(f"Records missing an annotator label: {report.incomplete_records}")
+    print(
+        f"Percent agreement: {report.percent_agreement:.3f} "
+        f"(unanimous on {report.unanimous_rate:.3f} of records)"
+    )
+    print(
+        f"{KAPPA_NAMES[report.kappa.statistic]}: {_kappa_text(report.kappa.value)} "
+        f"({report.kappa.interpretation})"
+    )
+    for pair in report.pairwise:
+        print(
+            f"  {pair.annotators[0]} vs {pair.annotators[1]}: "
+            f"agreement={pair.percent_agreement:.3f}, kappa={_kappa_text(pair.cohens_kappa)} "
+            f"({pair.interpretation})"
+        )
+    print(f"Disagreements: {len(report.disagreements)} record(s)")
+    print(f"Recommendation: {report.recommendation}")
+    print("Agreement shows whether annotators share a standard, not that the standard is right.")
     return 0
 
 
@@ -1366,6 +1467,48 @@ def build_parser() -> argparse.ArgumentParser:
     split_parser.add_argument("--seed", type=int, default=42)
     split_parser.add_argument("--force", action="store_true", help="Replace existing split files.")
     split_parser.set_defaults(func=run_split_labels)
+
+    agreement_parser = subparsers.add_parser(
+        "agreement",
+        help="Measure inter-annotator agreement and list the records annotators disagree on.",
+    )
+    agreement_parser.add_argument(
+        "annotations",
+        type=Path,
+        help="JSON, JSONL, or CSV with one label column per annotator.",
+    )
+    agreement_parser.add_argument(
+        "--annotator-columns",
+        nargs="+",
+        required=True,
+        help="Two or more label columns, one per annotator.",
+    )
+    agreement_parser.add_argument(
+        "--id-column",
+        help=(
+            "Column naming each annotated record; a column no record carries fails. "
+            f"Default: {AGREEMENT_ID_COLUMN}, when the records carry it."
+        ),
+    )
+    agreement_parser.add_argument(
+        "--min-kappa",
+        type=float,
+        default=RUBRIC_REVISION_KAPPA,
+        help=(
+            "Kappa below which the report recommends revising the rubric. "
+            f"Default: {RUBRIC_REVISION_KAPPA}."
+        ),
+    )
+    agreement_parser.add_argument("--out", type=Path, help="Optional JSON agreement report path.")
+    agreement_parser.add_argument(
+        "--disagreements-out",
+        type=Path,
+        help=(
+            "Optional JSONL path for the records the annotators labeled differently, "
+            "each with its labels and the annotated record under 'record'."
+        ),
+    )
+    agreement_parser.set_defaults(func=run_agreement)
 
     validate_parser = subparsers.add_parser(
         "validate-judge",

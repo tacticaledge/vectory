@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from math import ceil, isnan, sqrt
+from math import ceil, isfinite, isnan, sqrt
 from statistics import NormalDist, fmean, variance
 from typing import Any, Mapping, Sequence
 
@@ -148,9 +148,9 @@ def required_sample_size(
     paired comparison needs two items before any spread can be estimated at
     all, so the recommendation is floored at the smallest usable plan.
     """
-    if effect <= 0:
+    if not isfinite(effect) or effect <= 0:
         raise ValueError("Target effect must be positive")
-    if difference_sd < 0:
+    if not isfinite(difference_sd) or difference_sd < 0:
         raise ValueError("Difference standard deviation must not be negative")
     factor = _power_factor(alpha, power)
     return max(MINIMUM_PAIRED_ITEMS, ceil(factor**2 * difference_sd**2 / effect**2))
@@ -166,7 +166,7 @@ def minimum_detectable_effect(
     """Smallest true difference ``items`` paired items can detect at this power."""
     if items < 1:
         raise ValueError("Item count must be at least 1")
-    if difference_sd < 0:
+    if not isfinite(difference_sd) or difference_sd < 0:
         raise ValueError("Difference standard deviation must not be negative")
     return _power_factor(alpha, power) * difference_sd / sqrt(items)
 

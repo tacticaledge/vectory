@@ -20,7 +20,7 @@ The Python package includes a CLI and a local Streamlit interface. Run `vectory 
 - **📏 Rule-Based Metrics** - Calculate BLEU, ROUGE, exact match, Levenshtein similarity, and regex patterns.
 - **🔍 Error Analysis** - Review diverse trace samples, capture expert Pass/Fail critiques, discover failure modes, find related examples, and promote focused evaluators.
 - **🔎 RAG Metrics** - Score retrieval rankings with precision@k, recall@k, MRR, and NDCG@k from the app or `vectory rag`, plus context relevance, faithfulness, and answer completeness.
-- **👤 Human Evaluation** - Rate outputs manually with customizable scales and criteria.
+- **👤 Human Evaluation** - Rate outputs manually with customizable scales and criteria, and check whether several annotators share one standard with `vectory agreement`: percent agreement, Cohen's or Fleiss' kappa, and the records they disagree on.
 - **🏆 MTEB Leaderboard** - View embedding model benchmarks from the Massive Text Embedding Benchmark.
 - **🧪 Custom Benchmarks** - Prepare organization datasets and run optional local embedding model comparisons.
 - **🧭 Vectory Benchmark** - Score submitted agent traces for task success, reality sampling, tool discipline, recovery, control, turn efficiency, and proof grounding.
@@ -62,6 +62,17 @@ vectory discover traces.jsonl \
   --sample-size 30 \
   --dimension-fields feature scenario persona
 ```
+
+When several annotators review the same records, check that they share one standard before their labels become ground truth:
+
+```bash
+vectory agreement annotations.jsonl \
+  --annotator-columns reviewer_a reviewer_b reviewer_c \
+  --out agreement-report.json \
+  --disagreements-out disagreements.jsonl
+```
+
+Each record carries one label column per annotator. The report gives percent agreement, Cohen's kappa for two annotators or Fleiss' kappa for three or more, the Landis-Koch band the value falls in, and every record the annotators labeled differently. A kappa below 0.6 recommends revising the rubric and re-annotating instead of building a judge on labels the reviewers do not agree on. A source checkout can run the same command on the bundled `data/agreement/example_annotations.jsonl`.
 
 After expert review and taxonomy acceptance, promote and validate a focused evaluator:
 
