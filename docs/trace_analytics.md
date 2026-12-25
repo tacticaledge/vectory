@@ -62,4 +62,4 @@ OTLP byte values retain their base64 representation under `bytesValue`. Review t
 
 For tabular datasets, the Error Analysis field picker and explicit CLI input fields use literal column names. With the default CLI field list, the Judge page resolves input, output and reference through Dataset mappings. Legacy four-field defaults retain mapped roles and optional evidence. Other older definitions use optional literal columns. New explicit column selections require evidence across the selected rows.
 
-If a tool calls another model, that model’s captured user-role message may be an internal request. Inspect its span and parent before treating it as the original user’s words.
+Model calls inside tools can provide model metadata. Their prompts remain in the event list and are excluded from the top-level user input. For an event-only judge, the results table and downloads include the selected evidence as JSON. Review that evidence before sharing a download.

@@ -707,10 +707,12 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     # Only pair a reply with a request from the same branch. The agent
     # may have captured the user turn on a nested chat call.
     branch = {e["span_id"] for e in answered}
+    user_spans = set(branch)
     pending = list(branch)
     visited = set(branch)
     while pending:
-        for child in children.get(pending.pop(), []):
+        parent = pending.pop()
+        for child in children.get(parent, []):
             if child in visited:
                 continue
             visited.add(child)
@@ -719,12 +721,16 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
             # its arguments, provider or result as a user turn or reply.
             if nodes[child]["operation"] in (*AGENT_OPERATIONS, *REPLY_OPERATIONS):
                 branch.add(child)
+                # Descendants of tools can supply model metadata but cannot
+                # establish what the external user asked.
+                if parent in user_spans:
+                    user_spans.add(child)
     # Keep unrelated embedding providers out of the reply labels. When the
     # export has no answering branch, keep the trace's own span order.
     scope = [span_id for span_id in ranked if span_id in branch] or ranked
     attributes = [nodes[span_id]["attributes"] for span_id in scope]
     resource = next((nodes[span_id]["resource"] for span_id in scope if nodes[span_id]["resource"]), {})
-    candidates = [e for e in events if e["span_id"] in branch and "output_index" not in e and e.get("content")]
+    candidates = [e for e in events if e["span_id"] in user_spans and "output_index" not in e and e.get("content")]
     # Prefer a captured outer turn over a tool's internal request, even
     # when the child timestamp precedes its parent's due to clock skew.
     candidates.sort(key=lambda event: event["depth"])

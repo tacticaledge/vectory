@@ -22,7 +22,7 @@ from components.evaluators.llm_judge import (
     summarize_usage,
 )
 from components.eval_workflow import validate_evaluator_definition
-from components.eval_workflow.promotion import evaluator_binding, promoted_consent_key, promoted_input
+from components.eval_workflow.promotion import evaluator_binding, promoted_consent_key, promoted_input, result_evidence
 from components.provider_ui import PROVIDERS, provider_credentials, provider_label
 from components.ui import (
     inject_custom_css,
@@ -78,16 +78,13 @@ data_source_type = st.session_state.get("data_source_type", DataSourceType.TABUL
 df = st.session_state.dataset
 
 # For tabular data, check column mapping
-mapping = st.session_state.column_mapping
+mapping = st.session_state.get("column_mapping") or ColumnMapping()
 if isinstance(mapping, dict):
     aliases = {"input": "input_col", "output": "output_col", "expected": "expected_col"}
     mapping = ColumnMapping(**{aliases.get(key, key): value for key, value in mapping.items() if value})
 
 # Different handling based on data source type
 if data_source_type == DataSourceType.TABULAR:
-    if not mapping.output_col:
-        st.warning("⚠️ Please configure column mapping on the Dataset page.")
-        st.stop()
     mapping_dict = {
         "input": mapping.input_col,
         "output": mapping.output_col,
@@ -205,6 +202,10 @@ with col2:
         )
         if promoted_choice != "None":
             selected_promoted_evaluator = promoted_evaluator_options[promoted_choice]
+
+    if data_source_type == DataSourceType.TABULAR and not selected_promoted_evaluator and not mapping.output_col:
+        st.warning("Select a promoted evaluator or configure an output column on the Dataset page.")
+        st.stop()
 
     if selected_promoted_evaluator:
         decision_mode = "binary"
@@ -565,6 +566,8 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
             status_text.empty()
             progress_bar.progress(1.0)
 
+            if selected_promoted_evaluator:
+                results["judge_evidence"] = inputs
             # Store results
             st.session_state.evaluation_results["llm_judge"] = results
 
@@ -683,8 +686,7 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
             # Detailed results
             section_header("📋 Detailed Results", style="primary")
 
-            display_cols = [c for c in [mapping_dict["input"], mapping_dict["expected"], mapping_dict["output"]] if c]
-            display_df = eval_df[display_cols].reset_index(drop=True).copy()
+            display_df = result_evidence(eval_df, mapping_dict, inputs if selected_promoted_evaluator else None)
             if decision_mode == "binary":
                 display_df["Verdict"] = get_result_column(results, "verdict").values
                 display_df["Critique"] = get_result_column(results, "reasoning").values

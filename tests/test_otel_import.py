@@ -799,6 +799,18 @@ def test_legacy_default_artifact_and_event_only_projection():
     assert complete_fields(frame, []) == []
 
 
+def test_event_only_results_export_exact_evidence_without_mapped_output():
+    import pandas as pd
+    from components.eval_workflow.promotion import promoted_input, result_evidence
+    frame = pd.DataFrame([{"events": [{"type": "tool_call", "name": "lookup"}], "query": "private"}])
+    mapping = {"input": "query", "output": None}
+    inputs = [promoted_input(frame.iloc[0].to_dict(), ["events"], mapping)]
+    display = result_evidence(frame, mapping, inputs)
+    assert display.to_dict("records") == [{"Judge evidence": inputs[0]}]
+    assert "private" not in display.to_csv(index=False)
+    assert json.loads(display.to_json(orient="records"))[0]["Judge evidence"] == inputs[0]
+
+
 def test_portable_binding_survives_export_and_changes_provider_approval():
     from components.eval_workflow.promotion import (
         build_evaluator_definition, promoted_consent_key, validate_evaluator_definition,
@@ -843,7 +855,8 @@ def test_agent_tool_chat_preserves_nested_model_and_prefers_outer_request():
                                                     "gen_ai.input.messages": messages("user", "Nested"),
                                                     "gen_ai.output.messages": messages("assistant", "Draft")})
     record = convert_otel_spans([agent, tool, chat])[0]
-    assert (record["input"], record["output"], record["model"]) == ("Nested", "Final", "nested-model")
+    assert (record["input"], record["output"], record["model"]) == (None, "Final", "nested-model")
+    assert any(e.get("content") == "Nested" and e["depth"] == 2 for e in record["events"])
     agent["attributes"]["gen_ai.input.messages"] = messages("user", "Outer")
     assert convert_otel_spans([agent, tool, chat])[0]["input"] == "Outer"
 

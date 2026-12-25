@@ -50,6 +50,16 @@ def complete_fields(frame, candidates):
             and frame[field].map(_has_content).all()]
 
 
+def result_evidence(frame, mapping, projected=None):
+    """Use the same projected JSON as the provider for promoted results and exports."""
+    if projected is not None:
+        evidence = frame.iloc[:, :0].reset_index(drop=True).copy()
+        evidence["Judge evidence"] = projected
+        return evidence
+    fields = [mapping.get(k) for k in ("input", "expected", "output")]
+    return frame[[key for key in dict.fromkeys(fields) if key]].reset_index(drop=True).copy()
+
+
 def promoted_input(record, fields, mapping, include_reference=True, *, binding="columns"):
     """Project a row onto the reviewed field list, retaining structured tool evidence."""
     values = {}
