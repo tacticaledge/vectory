@@ -786,6 +786,19 @@ def test_mapped_fields_win_and_embedded_traces_require_consent():
         assert promoted_consent_key(*args[:index], change, *args[index + 1:]) != original
 
 
+def test_legacy_default_artifact_and_event_only_projection():
+    import pandas as pd
+    from components.eval_workflow.promotion import complete_fields, evaluator_binding, promoted_input
+    legacy = {"input_fields": ["input", "output", "reference", "trace"]}
+    payload = promoted_input({"query": "Q", "response": "A"}, legacy["input_fields"],
+                             {"input": "query", "output": "response"}, binding=evaluator_binding(legacy))
+    assert json.loads(payload) == {"input": "Q", "output": "A"}
+    frame = pd.DataFrame([{"output": None, "events": [{"type": "tool_call"}]},
+                          {"output": "Done", "events": [{"type": "tool_result"}]}])
+    assert complete_fields(frame, ["output", "events", "reference"]) == ["events"]
+    assert complete_fields(frame, []) == []
+
+
 def test_portable_binding_survives_export_and_changes_provider_approval():
     from components.eval_workflow.promotion import (
         build_evaluator_definition, promoted_consent_key, validate_evaluator_definition,

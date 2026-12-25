@@ -22,7 +22,7 @@ from components.evaluators.llm_judge import (
     summarize_usage,
 )
 from components.eval_workflow import validate_evaluator_definition
-from components.eval_workflow.promotion import promoted_consent_key, promoted_input
+from components.eval_workflow.promotion import evaluator_binding, promoted_consent_key, promoted_input
 from components.provider_ui import PROVIDERS, provider_credentials, provider_label
 from components.ui import (
     inject_custom_css,
@@ -294,7 +294,7 @@ with st.expander("🔧 Advanced Settings"):
         use_custom_prompt = True
         custom_prompt = selected_promoted_evaluator["prompt"]
         st.text("Evaluator fields: " + ", ".join(selected_promoted_evaluator["input_fields"]))
-        if selected_promoted_evaluator.get("input_binding") == "roles":
+        if evaluator_binding(selected_promoted_evaluator) == "roles":
             st.caption("Input, output and reference use the Dataset page column mapping.")
         else:
             st.caption("Fields use exact column names from the evaluator.")
@@ -385,7 +385,7 @@ def judge_batch(frame):
         records = json.loads(frame.to_json(orient="records"))
         inputs = [promoted_input(row, selected_promoted_evaluator["input_fields"],
                                  mapping_dict, include_reference,
-                                 binding=selected_promoted_evaluator.get("input_binding", "columns"))
+                                 binding=evaluator_binding(selected_promoted_evaluator))
                   for row in records]
         return [""] * len(inputs), None, inputs
     return (

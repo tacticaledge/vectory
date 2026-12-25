@@ -60,4 +60,4 @@ Converted records are evidence for discovery and review. They omit `complete`, c
 
 OTLP byte values retain their base64 representation under `bytesValue`. Review these values along with message text and tool arguments. The Judge page asks for consent before sending any promoted evaluator’s selected fields and examples to the provider, even when columns have been renamed.
 
-For tabular datasets, the Error Analysis field picker and explicit CLI input fields use literal column names. With the default CLI field list, the Judge page resolves input, output and reference through Dataset mappings. Older definitions without an input binding use literal columns.
+For tabular datasets, the Error Analysis field picker and explicit CLI input fields use literal column names. With the default CLI field list, the Judge page resolves input, output and reference through Dataset mappings. Legacy four-field defaults retain mapped roles and optional evidence. Other older definitions use optional literal columns. New explicit column selections require evidence across the selected rows.

@@ -34,6 +34,22 @@ def promoted_consent_key(provider, model, definition, mapping, include_reference
     return "trace-consent-" + hashlib.sha256(encoded).hexdigest()
 
 
+def evaluator_binding(definition):
+    """Only new artifacts explicitly declaring columns require every field."""
+    if definition.get("input_binding"):
+        return definition["input_binding"]
+    if tuple(definition["input_fields"]) == DEFAULT_INPUT_FIELDS[:-1]:
+        return "roles"
+    return "legacy"
+
+
+def complete_fields(frame, candidates):
+    """Default to fields with evidence on every row, including event-only traces."""
+    return [field for field in dict.fromkeys(candidates)
+            if field in frame.columns and frame[field].notna().all()
+            and frame[field].map(_has_content).all()]
+
+
 def promoted_input(record, fields, mapping, include_reference=True, *, binding="columns"):
     """Project a row onto the reviewed field list, retaining structured tool evidence."""
     values = {}
