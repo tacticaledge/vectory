@@ -833,6 +833,21 @@ def test_plain_prompt_is_only_a_fallback_for_explicit_user_content():
     assert convert_otel_spans([old, current])[0]["input"] == "Real turn"
 
 
+def test_agent_tool_chat_preserves_nested_model_and_prefers_outer_request():
+    agent = span("a", end=8, **{"gen_ai.operation.name": "invoke_agent",
+                                "gen_ai.output.messages": messages("assistant", "Final")})
+    tool = span("b", parent="a", start=1, end=7, **{"gen_ai.operation.name": "execute_tool",
+                                                    "gen_ai.request.model": "tool-metadata"})
+    chat = span("c", parent="b", start=2, end=4, **{"gen_ai.operation.name": "chat",
+                                                    "gen_ai.request.model": "nested-model",
+                                                    "gen_ai.input.messages": messages("user", "Nested"),
+                                                    "gen_ai.output.messages": messages("assistant", "Draft")})
+    record = convert_otel_spans([agent, tool, chat])[0]
+    assert (record["input"], record["output"], record["model"]) == ("Nested", "Final", "nested-model")
+    agent["attributes"]["gen_ai.input.messages"] = messages("user", "Outer")
+    assert convert_otel_spans([agent, tool, chat])[0]["input"] == "Outer"
+
+
 def test_sibling_embedding_does_not_supply_the_chat_input():
     embedding = span("a", end=1, **{"gen_ai.operation.name": "embeddings",
                                      "gen_ai.input.messages": messages("user", "Unrelated")})

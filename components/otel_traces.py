@@ -708,17 +708,26 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     # may have captured the user turn on a nested chat call.
     branch = {e["span_id"] for e in answered}
     pending = list(branch)
+    visited = set(branch)
     while pending:
         for child in children.get(pending.pop(), []):
-            if child not in branch and nodes[child]["operation"] in (*AGENT_OPERATIONS, *REPLY_OPERATIONS):
+            if child in visited:
+                continue
+            visited.add(child)
+            pending.append(child)
+            # A tool can call a model. Traverse the tool without treating
+            # its arguments, provider or result as a user turn or reply.
+            if nodes[child]["operation"] in (*AGENT_OPERATIONS, *REPLY_OPERATIONS):
                 branch.add(child)
-                pending.append(child)
     # Keep unrelated embedding providers out of the reply labels. When the
     # export has no answering branch, keep the trace's own span order.
     scope = [span_id for span_id in ranked if span_id in branch] or ranked
     attributes = [nodes[span_id]["attributes"] for span_id in scope]
     resource = next((nodes[span_id]["resource"] for span_id in scope if nodes[span_id]["resource"]), {})
     candidates = [e for e in events if e["span_id"] in branch and "output_index" not in e and e.get("content")]
+    # Prefer a captured outer turn over a tool's internal request, even
+    # when the child timestamp precedes its parent's due to clock skew.
+    candidates.sort(key=lambda event: event["depth"])
     asked = [e for e in candidates if e.get("role") == "user"]
     if not asked:
         asked = [e for e in candidates if e.get("legacy_prompt")]
