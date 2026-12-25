@@ -66,20 +66,33 @@ def approval_match():
     return rows
 
 
-def builtins_by_recipe():
-    return {recipe(rows): rows for rows in (example(), approval_match())}
-
-
 def recipe(rows):
     return digest([r.model_dump() for r in rows])
 
 
-def experiment_name(report):
-    """Describe the imported report independently of any open editor."""
+def _presets():
+    for name, factory in (("Refund policy", example), ("Approval matching", approval_match)):
+        rows = factory()
+        yield recipe(rows), name, rows
+
+
+def builtins_by_recipe():
+    return {key: rows for key, _, rows in _presets()}
+
+
+def recognized_experiment(report):
+    """Only attribute a complete matching set of contrasts to a built-in recipe."""
     if report.source == "synthetic":
-        return {recipe(example()): "Refund policy",
-                recipe(approval_match()): "Approval matching"}.get(report.manifest.recipe, "Local contrasts")
-    return "Local contrasts"
+        for key, name, rows in _presets():
+            if (report.manifest.recipe == key and len(rows) == len(report.results)
+                    and all((r.split, r.positive_label) == (p.split, p.positive_label)
+                            for r, p in zip(report.results, rows))):
+                return name
+    return None
+
+
+def experiment_name(report):
+    return recognized_experiment(report) or "Local contrasts"
 
 
 def parse(data):

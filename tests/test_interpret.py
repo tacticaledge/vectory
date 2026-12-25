@@ -105,7 +105,12 @@ def test_synthetic_example_crosses_both_orders():
     assert experiment_name(report.model_copy(update={"source": "local"})) == "Local contrasts"
     for key, expected in [(recipe(approval_match()), "Approval matching"), ("0"*64, "Local contrasts")]:
         manifest = report.manifest.model_copy(update={"recipe": key})
-        assert experiment_name(report.model_copy(update={"manifest": manifest})) == expected
+        changed = report.model_copy(update={"manifest": manifest})
+        assert experiment_name(changed) == expected
+        assert ("of 4 scenarios" in coverage(changed)) == (expected == "Approval matching")
+    partial = report.model_copy(update={"results": report.results[:-1]})
+    assert experiment_name(partial) == "Local contrasts"
+    assert "of 4 scenarios" not in coverage(partial)
 
 
 @pytest.mark.parametrize("factory", [example, approval_match])
