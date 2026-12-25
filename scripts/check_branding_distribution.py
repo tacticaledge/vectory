@@ -1,4 +1,4 @@
-"""Verify offline branding in the sdist and both wheel runtime locations."""
+"""Verify offline branding and the trace importer in both distributions."""
 from __future__ import annotations
 
 import hashlib
@@ -20,7 +20,14 @@ def main() -> None:
     sources = list(distribution.glob("*.tar.gz"))
     if len(wheels) != 1 or len(sources) != 1:
         raise RuntimeError("Expected one wheel and one source distribution")
+    importer = "components/otel_traces.py"
+    trace_cli = "vectory_cli/trace_import.py"
+    modules = {name: (root / name).read_bytes() for name in (importer, trace_cli)}
     with tarfile.open(sources[0], "r:gz") as archive:
+        for name, content in modules.items():
+            found = [m for m in archive.getmembers() if m.name.partition("/")[2] == name]
+            if len(found) != 1 or not found[0].isfile() or archive.extractfile(found[0]).read() != content:
+                raise RuntimeError("Trace module missing or changed in source distribution: " + name)
         for name, digest in expected.items():
             matches = [member for member in archive.getmembers() if member.name.endswith("/components/assets/" + name)]
             if not matches or any(not member.isfile() or hashlib.sha256(archive.extractfile(member).read()).hexdigest() != digest for member in matches):
@@ -33,6 +40,9 @@ def main() -> None:
                 path = Path(member.filename)
                 if path.is_absolute() or ".." in path.parts:
                     raise RuntimeError("Unsafe wheel member")
+            for name, content in {**modules, "vectory_cli/streamlit_app/" + importer: modules[importer]}.items():
+                if archive.namelist().count(name) != 1 or archive.read(name) != content:
+                    raise RuntimeError("Trace module missing or changed in wheel: " + name)
             archive.extractall(unpacked)
         code = '''
 import base64, hashlib, json, pathlib, sys
