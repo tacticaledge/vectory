@@ -826,7 +826,11 @@ def test_sibling_embedding_does_not_supply_the_chat_input():
     chat = span("b", start=2, end=3, **{"gen_ai.operation.name": "chat",
                                          "gen_ai.input.messages": messages("user", "Request"),
                                          "gen_ai.output.messages": messages("assistant", "Reply")})
+    embedding["attributes"].update({"gen_ai.request.model": "embed", "gen_ai.provider.name": "index"})
+    chat["attributes"].update({"gen_ai.request.model": "dialogue", "gen_ai.provider.name": "assistant"})
     record = convert_otel_spans([embedding, chat])[0]
+    assert record["model"] == "dialogue"
+    assert record["metadata"]["provider"] == "assistant"
     assert (record["input"], record["output"]) == ("Request", "Reply")
     del chat["attributes"]["gen_ai.input.messages"]
     assert convert_otel_spans([embedding, chat])[0]["input"] is None

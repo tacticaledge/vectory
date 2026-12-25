@@ -699,10 +699,6 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     children = _tree(nodes, retained)
     ranked = sorted(retained, key=lambda span_id: (nodes[span_id]["start"], nodes[span_id]["index"]))
     events = _events(nodes, children, children[None] + ranked)
-    # Read trace-level labels in span order, never in set order, so two imports of
-    # one export agree on the labels they report.
-    attributes = [nodes[span_id]["attributes"] for span_id in ranked]
-    resource = next((nodes[span_id]["resource"] for span_id in ranked if nodes[span_id]["resource"]), {})
     # Neither completion order nor candidate index establishes which draft
     # the application selected. Require one authoritative span and one reply.
     roots = [e for e in events if e["depth"] == 0]
@@ -717,6 +713,11 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
             if child not in branch and nodes[child]["operation"] in (*AGENT_OPERATIONS, *REPLY_OPERATIONS):
                 branch.add(child)
                 pending.append(child)
+    # Keep unrelated embedding providers out of the reply labels. When the
+    # export has no answering branch, keep the trace's own span order.
+    scope = [span_id for span_id in ranked if span_id in branch] or ranked
+    attributes = [nodes[span_id]["attributes"] for span_id in scope]
+    resource = next((nodes[span_id]["resource"] for span_id in scope if nodes[span_id]["resource"]), {})
     candidates = [e for e in events if e["span_id"] in branch and "output_index" not in e and e.get("content")]
     asked = [e for e in candidates if e.get("role") == "user"]
     if not asked:
