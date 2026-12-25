@@ -133,11 +133,12 @@ if data_source_type == DataSourceType.TABULAR:
                 json.loads(uploaded_bytes), required_kind="llm_judge"
             )
             uploaded_evaluator_id = uploaded_definition["evaluator_id"]
-            st.caption(f"Imported evaluator SHA-256: {hashlib.sha256(uploaded_bytes).hexdigest()}")
+            upload_digest = hashlib.sha256(uploaded_bytes).hexdigest()
+            st.caption(f"Imported evaluator SHA-256: {upload_digest}")
             import_approved = st.checkbox(
                 "I reviewed this imported evaluator prompt and approve sending selected records "
                 "and embedded expert examples to the chosen model provider.",
-                key=f"approve-imported-evaluator-{uploaded_evaluator_id}",
+                key=f"approve-imported-evaluator-{upload_digest}",
             )
             if import_approved:
                 uploaded_definition["_imported_untrusted"] = True

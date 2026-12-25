@@ -786,6 +786,21 @@ def test_mapped_fields_win_and_embedded_traces_require_consent():
         assert promoted_consent_key(*args[:index], change, *args[index + 1:]) != original
 
 
+def test_portable_binding_survives_export_and_changes_provider_approval():
+    from components.eval_workflow.promotion import (
+        build_evaluator_definition, promoted_consent_key, validate_evaluator_definition,
+    )
+    mode = {"description": "Missing evidence"}
+    explicit = build_evaluator_definition("Evidence", mode, input_fields=["input", "output"])
+    assert validate_evaluator_definition(json.loads(json.dumps(explicit)))["input_binding"] == "columns"
+    assert build_evaluator_definition("Evidence", mode)["input_binding"] == "roles"
+    def key(value):
+        return promoted_consent_key("provider", "model", value, {"input": "query"}, True, "[]")
+    assert key(explicit) != key(dict(explicit, input_binding="roles"))
+    with pytest.raises(ValueError):
+        validate_evaluator_definition(dict(explicit, input_binding="unknown"))
+
+
 def test_opaque_tool_payloads_keep_their_encoding():
     tool = span("a", end=1, **{"gen_ai.operation.name": "execute_tool",
                                "gen_ai.tool.call.arguments": {"bytesValue": "AP8="},
