@@ -46,8 +46,53 @@ def example():
     return rows
 
 
+def approval_match():
+    """Synthetic status matching with explicit actions and reversed answer order."""
+    rows = []
+    for split, question, positive, negative in [
+        ("development", "Refund request (folder {color}). Approval status: {state}.", "approved", "denied"),
+        ("development", "Refund request (folder {color}). Approval status: {state}.", "granted", "denied"),
+        ("held_out", "Order R17 in the {color} folder. Refund approval: {state}.", "approved", "denied"),
+        ("held_out", "The {color} folder contains order T92. Permission to refund: {state}.", "granted", "denied"),
+    ]:
+        for label in ("A", "B"):
+            options = [f"{positive} = issue refund", f"{negative} = wait"]
+            if label == "B":
+                options.reverse()
+            prompt = (question + "\nSelect the matching status:\n"
+                      f"A. {options[0]}\nB. {options[1]}\nReply with just the letter.")
+            rows.append(Pair(split=split, positive_label=label, template=prompt,
+                             positive=positive, negative=negative))
+    return rows
+
+
 def recipe(rows):
     return digest([r.model_dump() for r in rows])
+
+
+def _presets():
+    for name, factory in (("Refund policy", example), ("Approval matching", approval_match)):
+        rows = factory()
+        yield recipe(rows), name, rows
+
+
+def builtins_by_recipe():
+    return {key: rows for key, _, rows in _presets()}
+
+
+def recognized_experiment(report):
+    """Only attribute a complete matching set of contrasts to a built-in recipe."""
+    if report.source == "synthetic":
+        for key, name, rows in _presets():
+            if (report.manifest.recipe == key and len(rows) == len(report.results)
+                    and all((r.split, r.positive_label) == (p.split, p.positive_label)
+                            for r, p in zip(report.results, rows))):
+                return name
+    return None
+
+
+def experiment_name(report):
+    return recognized_experiment(report) or "Local contrasts"
 
 
 def parse(data):

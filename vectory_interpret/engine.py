@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from .contract import (MODEL, REVISION, TOKENIZER, TEMPLATE_CONFIG, EPSILON, Report, Scores, Result, Effect)
-from .pairs import recipe, example
+from .pairs import recipe, builtins_by_recipe
 
 FILES = {
     "model.safetensors": "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe",
@@ -176,7 +176,7 @@ def execute(folder, pairs, manifest, device, timeout, validate=False):
             else:
                 results.append(measure(i, pair, data, manifest.layers, score))
     return Report(version="interpret-v1", runner=__version__, manifest=manifest,
-                  source="synthetic" if pairs == example() else "local",
+                  source="synthetic" if manifest.recipe in builtins_by_recipe() else "local",
                   tokenizer_sha256=TOKENIZER, template_config_sha256=TEMPLATE_CONFIG,
                   method="qwen2.post_block.single_token.v1", device=device, dtype="float32",
                   torch=str(torch.__version__), transformers=transformers.__version__,

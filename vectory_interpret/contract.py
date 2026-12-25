@@ -154,9 +154,10 @@ def table(report):
 
 
 def coverage(report):
+    from .pairs import recognized_experiment
     measured = [r for r in report.results if r.status == "measured"]
     summary = f"{len(measured)} of {len(report.results)} pairs measured."
-    if report.source == "synthetic":
+    if recognized_experiment(report) is not None:
         ok = {r.pair for r in measured}
         both = sum(i in ok and i+1 in ok for i in (1, 3, 5, 7))
         summary += f" {both} of 4 scenarios qualified under both label orders."
