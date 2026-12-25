@@ -32,6 +32,16 @@ On **🔍 Error Analysis**:
 
 The **🤖 LLM Judge** page is binary by default and can consume a promoted evaluator definition. A 1–5 exploratory mode remains available for compatibility, but it is not suitable for release gates without independent calibration.
 
+### Judge tool activity when the answer is missing
+
+A [GenAI span export](trace_analytics.md#import-opentelemetry-genai-spans) may show a tool call and its result even when the final answer was never captured. For example, you can review whether a retry used the same order ID. You cannot infer what the customer was told from those two events alone.
+
+1. In **Error Analysis**, choose the failure mode and select `events` under **Evaluator input fields**. Include only columns with evidence on every row. If some traces lack the events needed to decide, set them aside for investigation.
+2. On **LLM Judge**, select that promoted evaluator. An events-only evaluator works without an output mapping. Review its prompt in **Advanced Settings** before you approve sharing data with the provider. Turning off the mapped reference filters current rows only. The stored examples remain in the prompt.
+3. Compare the verdict with **Judge evidence** in Detailed Results. The CSV and JSON downloads include that same projected evidence, which can contain messages and tool arguments. Review downloads before sharing them.
+
+Use these results to investigate behavior. A sampled export can omit calls, so missing events alone cannot establish that a required step was skipped.
+
 ## Create a review workspace from the CLI
 
 ```bash
