@@ -8,7 +8,7 @@ from vectory_cli.cli import main
 from vectory_interpret.contract import (Report, LAYERS, MODEL, REVISION, TEMPLATE_CONFIG,
                                         TOKENIZER, decode, table)
 from vectory_interpret.engine import forward, measure, prepare, Excluded, verify
-from vectory_interpret.pairs import example, parse, recipe
+from vectory_interpret.pairs import experiment_name, approval_match, example, parse, recipe
 
 
 def test_cli(capsys, tmp_path):
@@ -101,21 +101,49 @@ def test_synthetic_example_crosses_both_orders():
     report = Report.model_validate(decode((folder / "report.json").read_bytes()))
     assert report.manifest.recipe == recipe(parse((folder / "refunds.jsonl").read_bytes())) == recipe(example())
     assert "Inconclusive across label orders" in coverage(report)
+    assert experiment_name(report) == "Refund policy"
+    assert experiment_name(report.model_copy(update={"source": "local"})) == "Local contrasts"
+    for key, expected in [(recipe(approval_match()), "Approval matching"), ("0"*64, "Local contrasts")]:
+        manifest = report.manifest.model_copy(update={"recipe": key})
+        changed = report.model_copy(update={"manifest": manifest})
+        assert experiment_name(changed) == expected
+        assert ("of 4 scenarios" in coverage(changed)) == (expected == "Approval matching")
+    partial = report.model_copy(update={"results": report.results[:-1]})
+    assert experiment_name(partial) == "Local contrasts"
+    assert "of 4 scenarios" not in coverage(partial)
 
 
-def test_project_requires_independent_manifest_fingerprint(tmp_path, monkeypatch):
+@pytest.mark.parametrize("factory", [example, approval_match])
+def test_project_requires_independent_manifest_fingerprint(tmp_path, monkeypatch, factory):
     from vectory_interpret.contract import digest
     manifest = dict(version="study-v1", study="a"*32, binding="b"*64, model=MODEL,
-                    revision=REVISION, recipe=recipe(example()), layers=LAYERS)
+                    revision=REVISION, recipe=recipe(factory()), layers=LAYERS)
     path = tmp_path / "m.json"
     path.write_text(json.dumps(manifest))
     cmd = ["interpret", "validate", "--manifest", str(path), "--model-dir", str(tmp_path)]
     with pytest.raises(SystemExit):
         main(cmd)
-    monkeypatch.setattr("vectory_interpret.engine.execute", lambda *args: ["aligned"])
+    def check_pairs(folder, pairs, manifest, *args):
+        assert pairs == factory()
+        return ["aligned"]
+    monkeypatch.setattr("vectory_interpret.engine.execute", check_pairs)
     pin = digest(manifest)
     assert main(cmd + ["--expect-manifest", pin]) == 0
     for changed in (dict(study="f"*32), dict(binding="f"*64)):
         path.write_text(json.dumps({**manifest, **changed}))
         with pytest.raises(SystemExit):
             main(cmd + ["--expect-manifest", pin])
+
+
+
+def test_matching_preset_is_frozen_and_balanced(capsys):
+    assert main(["interpret", "example", "--preset", "approval-match"]) == 0
+    rows = parse(capsys.readouterr().out.encode())
+    assert rows == approval_match()
+    assert recipe(rows) == "2222200a356a7ff459d8a2f6ce9ca36c1f050c1666194d3450e8d74bdeaf5a94"
+    assert [r.split for r in rows] == ["development"] * 4 + ["held_out"] * 4
+    for a, b in zip(rows[::2], rows[1::2]):
+        assert a.positive_label == "A" and b.positive_label == "B"
+        assert a.template.splitlines()[0] == b.template.splitlines()[0]
+        assert a.template.splitlines()[2][3:] == b.template.splitlines()[3][3:]
+        assert a.template.splitlines()[3][3:] == b.template.splitlines()[2][3:]

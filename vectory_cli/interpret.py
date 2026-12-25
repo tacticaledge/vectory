@@ -6,7 +6,7 @@ import sys
 import uuid
 
 from vectory_interpret.contract import MODEL, REVISION, MAX_BYTES, LAYERS, Manifest, Report, digest, decode, table, coverage
-from vectory_interpret.pairs import example, parse, recipe
+from vectory_interpret.pairs import experiment_name, example, parse, recipe, approval_match, builtins_by_recipe
 
 
 def register(subparsers):
@@ -26,6 +26,9 @@ def register(subparsers):
             command.add_argument("--timeout", type=int, default=900)
             if name == "run":
                 command.add_argument("--out", type=Path, required=True)
+        if name == "example":
+            command.add_argument("--preset", choices=("refund-policy", "approval-match"),
+                                 default="refund-policy", help="Choose policy reasoning or explicit status matching.")
         if name == "inspect":
             command.add_argument("report", type=Path)
 
@@ -37,7 +40,7 @@ def read(path):
 
 def run(args):
     if args.operation == "example":
-        for pair in example():
+        for pair in (approval_match() if args.preset == "approval-match" else example()):
             print(pair.model_dump_json())
         return 0
     if args.operation == "schema":
@@ -46,7 +49,7 @@ def run(args):
     if args.operation == "inspect":
         report = Report.model_validate(decode(read(args.report)))
         print(coverage(report))
-        print(report.manifest.model, report.source, report.passes, "passes")
+        print(experiment_name(report), report.manifest.model, report.source, report.passes, "passes")
         for item in report.results:
             print(item.pair, item.split, item.status, item.scores or "")
         for row in table(report):
@@ -57,12 +60,12 @@ def run(args):
     if args.manifest:
         if args.layers:
             raise ValueError("Project experiments set their own layers")
-        pairs = example()
         manifest = Manifest.model_validate(decode(read(args.manifest)))
         if (not args.expect_manifest or not args.expect_manifest.isascii() or manifest.binding == "0" * 64
                 or not compare_digest(digest(manifest.model_dump()), args.expect_manifest)):
             raise ValueError("Verify --expect-manifest against the fingerprint shown in the project")
-        if manifest.layers != LAYERS or manifest.recipe != recipe(pairs):
+        pairs = builtins_by_recipe().get(manifest.recipe)
+        if manifest.layers != LAYERS or pairs is None:
             raise ValueError("Unsupported project recipe")
     else:
         if args.expect_manifest:
