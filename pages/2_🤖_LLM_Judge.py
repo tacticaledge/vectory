@@ -294,15 +294,6 @@ with st.expander("🔧 Advanced Settings"):
         st.text("Evaluator fields: " + ", ".join(selected_promoted_evaluator["input_fields"]))
         st.caption("Prompt supplied by the promoted evaluator definition")
         st.code(custom_prompt, language=None)
-        if includes_trace_evidence(selected_promoted_evaluator, df.columns, mapping_dict):
-            st.warning("Trace fields and expert examples may contain private messages and tool arguments. Review them before sending.")
-            consent_scope = hashlib.sha256(json.dumps(
-                [provider, model, selected_promoted_evaluator, mapping_dict, include_reference,
-                 df.to_json(orient="records")], default=str, sort_keys=True
-            ).encode()).hexdigest()
-            if not st.checkbox("Include selected trace evidence and examples in requests to this provider",
-                               key=f"trace-consent-{consent_scope}"):
-                st.stop()
     else:
         use_custom_prompt = st.checkbox("Use custom prompt template")
         custom_prompt = None
@@ -373,6 +364,17 @@ Reasoning: [Your explanation]"""
         )
     else:
         max_samples = len(df)
+
+if selected_promoted_evaluator and includes_trace_evidence(selected_promoted_evaluator, df.columns, mapping_dict):
+    st.warning(f"Review the evaluator prompt in Advanced Settings before continuing with {provider} ({model}). Trace fields and expert examples may contain private messages and tool arguments. Only continue if you can share these fields with this provider.")
+    consent_scope = hashlib.sha256(json.dumps(
+        [provider, model, selected_promoted_evaluator, mapping_dict, include_reference,
+         df.to_json(orient="records")], default=str, sort_keys=True
+    ).encode()).hexdigest()
+    if not st.checkbox("Include selected trace evidence and examples in requests to this provider",
+                       key=f"trace-consent-{consent_scope}"):
+        st.stop()
+
 
 def judge_batch(frame):
     if selected_promoted_evaluator:
