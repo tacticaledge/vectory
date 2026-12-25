@@ -67,6 +67,11 @@ def test_discover_and_promote_workflow(tmp_path):
     assert evaluator["decision"]["type"] == "binary"
     assert evaluator["lifecycle_checkpoints"]["obvious_errors_reviewed"] is True
     assert {example["result"] for example in evaluator["expert_examples"]} == {"Pass", "Fail"}
+    assert evaluator["input_binding"] == "roles"
+    with pytest.raises(SystemExit):
+        main(["promote", str(workspace), "Unsupported claim", "--input-fields", "output", "events"])
+    path = workspace / "evaluators" / "failure-unsupported-claim.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == evaluator
 
 
 def test_force_discover_archives_all_human_review_artifacts(tmp_path):

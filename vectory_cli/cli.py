@@ -425,6 +425,11 @@ def _write_promoted_evaluator(
     expert_examples: list[dict],
     source_ids: list[str],
 ) -> int:
+    if args.input_fields and args.kind == "llm_judge":
+        for example in expert_examples:
+            for field in fields:
+                if example["input"].get(field) is None:
+                    raise ValueError(f"Expert example missing selected evaluator field: {field}")
     evaluator = build_evaluator_definition(
         args.failure_mode,
         taxonomy[args.failure_mode],
@@ -1384,7 +1389,7 @@ def build_parser() -> argparse.ArgumentParser:
     promote_parser.add_argument("workspace", type=Path, help="Vectory review workspace.")
     promote_parser.add_argument("failure_mode", help="Exact accepted taxonomy name.")
     promote_parser.add_argument("--kind", choices=["llm_judge", "regex", "contains"], default="llm_judge")
-    promote_parser.add_argument("--input-fields", nargs="+", help="Fields supplied to the evaluator.")
+    promote_parser.add_argument("--input-fields", nargs="+", help="Exact dataset column names. Each selected judge example must supply these fields.")
     promote_parser.add_argument("--pass-definition", help="Explicit definition of a passing result.")
     promote_parser.add_argument("--pattern", help="Required pattern for regex or contains evaluators.")
     promote_parser.add_argument(
