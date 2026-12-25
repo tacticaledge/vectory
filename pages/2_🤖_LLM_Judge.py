@@ -373,9 +373,9 @@ Reasoning: [Your explanation]"""
 if selected_promoted_evaluator:
     st.warning(f"Review the prompt in Advanced Settings. Selected fields and expert examples can include "
                f"private messages and tool arguments. Confirm you can share them with {provider} ({model}).")
-    key = promoted_consent_key(provider, model, selected_promoted_evaluator, mapping_dict,
+    consent_key = promoted_consent_key(provider, model, selected_promoted_evaluator, mapping_dict,
                                include_reference, df.to_json(orient="records"))
-    if not st.checkbox("Send selected fields and expert examples to this provider", key=key):
+    if not st.checkbox("Send selected fields and expert examples to this provider", key=consent_key):
         st.stop()
 
 
@@ -403,7 +403,7 @@ measure_key = (
     provider, model, decision_mode, criteria_type, custom_criteria, include_reference, custom_prompt,
     num_samples, tuple(mapping_dict.items()),
     hashlib.sha256(df.head(num_samples).to_json().encode()).hexdigest(),
-    tuple(selected_promoted_evaluator["input_fields"]) if selected_promoted_evaluator else (),
+    consent_key if selected_promoted_evaluator else None,
 )
 measured = st.session_state.get("llm_judge_measured_tokens")
 measured_input = measured["input_tokens_per_sample"] if measured and measured["key"] == measure_key else None

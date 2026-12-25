@@ -736,6 +736,7 @@ def test_only_top_level_answer_is_eligible_and_tool_preambles_are_not():
         "gen_ai.operation.name": "invoke_agent", "gen_ai.output.messages": messages("assistant", "Inner"),
     })
     assert convert_otel_spans([parent, nested])[0]["output"] == "Top level"
+    assert convert_otel_spans([parent, dict(nested, parentSpanId="")])[0]["output"] is None
     reply["finish_reason"] = "tool_calls"
     assert convert_otel_spans([parent])[0]["output"] is None
     del reply["finish_reason"]
@@ -757,7 +758,7 @@ def test_failed_tool_reaches_a_promoted_judge_without_unselected_fields():
     assert row["events"][0]["depth"] == 1
     row["unselected"] = "secret"
     definition = build_evaluator_definition("Tool error", {"description": "Tool failure ignored"})
-    selected = promoted_input(row, definition["input_fields"], {})
+    selected = promoted_input(row, definition["input_fields"], {}, binding=definition["input_binding"])
     judge = SimpleNamespace(custom_prompt=definition["prompt"], decision_mode="binary")
     prompt = LLMJudgeEvaluator._build_prompt(judge, "", None, selected)
     assert "refund timeout" in prompt and "issue_refund" in prompt and "secret" not in prompt
@@ -769,6 +770,9 @@ def test_mapped_fields_win_and_embedded_traces_require_consent():
     mapping = {"input": "query", "output": "response", "expected": "gold"}
     row = {"input": "wrong", "output": "wrong", "reference": "wrong",
            "query": "Q", "response": "A", "gold": "B", "extra": "C"}
+    for missing in (row, dict(row, events=None)):
+        with pytest.raises(ValueError, match="Missing selected evaluator field: events"):
+            promoted_input(missing, ["output", "events"], mapping)
     fields = ["input", "output", "reference", "extra"]
     assert json.loads(promoted_input(row, fields, mapping)) == {key: row[key] for key in fields}
     assert json.loads(promoted_input(row, fields, mapping, binding="roles")) == {

@@ -41,6 +41,8 @@ def promoted_input(record, fields, mapping, include_reference=True, *, binding="
         key = _mapped_field(field, mapping) if binding == "roles" else field
         if not include_reference and (field in ("expected", "reference") or key == mapping.get("expected")):
             continue
+        if binding == "columns" and (key not in record or record[key] is None):
+            raise ValueError(f"Missing selected evaluator field: {field}. Check the dataset before judging.")
         if key is not None and key in record:
             values[field] = record[key]
     if not any(_has_content(v) for v in values.values()):

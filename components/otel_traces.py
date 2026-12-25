@@ -706,9 +706,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     # Neither completion order nor candidate index establishes which draft
     # the application selected. Require one authoritative span and one reply.
     roots = [e for e in events if e["depth"] == 0]
-    answered = [e for e in roots if e.get("operation") in AGENT_OPERATIONS]
-    if not answered:
-        answered = [e for e in roots if e.get("operation") in REPLY_OPERATIONS]
+    answered = [e for e in roots if e.get("operation") in (*AGENT_OPERATIONS, *REPLY_OPERATIONS)]
     answer = _answer_text(answered[0]) if len(answered) == 1 else None
     # Only pair a reply with a request from the same branch. The agent
     # may have captured the user turn on a nested chat call.
