@@ -360,6 +360,7 @@ class EvaluatorDefinition(StrictModel):
     kind: Literal["llm_judge", "regex", "contains"]
     status: Literal["draft_unvalidated", "validated", "validation_failed"]
     input_fields: list[str] = Field(min_length=1)
+    input_binding: Literal["columns", "roles"] | None = None
     failure_mode: FailureModeDefinition
     decision: BinaryDecision
     validation: EvaluatorValidation

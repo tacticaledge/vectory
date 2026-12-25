@@ -770,7 +770,8 @@ def test_mapped_fields_win_and_embedded_traces_require_consent():
     row = {"input": "wrong", "output": "wrong", "reference": "wrong",
            "query": "Q", "response": "A", "gold": "B", "extra": "C"}
     fields = ["input", "output", "reference", "extra"]
-    assert json.loads(promoted_input(row, fields, mapping)) == {
+    assert json.loads(promoted_input(row, fields, mapping)) == {key: row[key] for key in fields}
+    assert json.loads(promoted_input(row, fields, mapping, binding="roles")) == {
         "input": "Q", "output": "A", "reference": "B", "extra": "C"}
     assert "reference" not in json.loads(promoted_input(row, fields, mapping, False))
     definition = {"input_fields": ["custom_history"], "expert_examples": [{"input": {"logs": "private"}}]}
@@ -800,12 +801,26 @@ def test_plain_prompt_is_only_a_fallback_for_explicit_user_content():
     assert convert_otel_spans([old, current])[0]["input"] == "Real turn"
 
 
+def test_sibling_embedding_does_not_supply_the_chat_input():
+    embedding = span("a", end=1, **{"gen_ai.operation.name": "embeddings",
+                                     "gen_ai.input.messages": messages("user", "Unrelated")})
+    chat = span("b", start=2, end=3, **{"gen_ai.operation.name": "chat",
+                                         "gen_ai.input.messages": messages("user", "Request"),
+                                         "gen_ai.output.messages": messages("assistant", "Reply")})
+    record = convert_otel_spans([embedding, chat])[0]
+    assert (record["input"], record["output"]) == ("Request", "Reply")
+    del chat["attributes"]["gen_ai.input.messages"]
+    assert convert_otel_spans([embedding, chat])[0]["input"] is None
+
+
 def test_legacy_snake_case_export_in_cli_and_dataset(tmp_path, capsys):
     from components.document_loader import load_json
 
     item = span("a", end=1, **{"gen_ai.operation.name": "chat",
                                "gen_ai.output.messages": messages("assistant", "Done")})
     payload = {"resource_spans": [{"instrumentation_library_spans": [{"spans": [item]}]}]}
+    empty = {"instrumentation_library": {"name": "legacy"}, "spans": []}
+    assert list(load_json(json.dumps([empty, payload]).encode())["output"]) == ["Done"]
     path = tmp_path / "legacy.json"
     path.write_text(json.dumps(payload))
     assert list(load_json(path.read_bytes())["output"]) == ["Done"]

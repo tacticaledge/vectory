@@ -430,6 +430,7 @@ def _write_promoted_evaluator(
         taxonomy[args.failure_mode],
         kind=args.kind,
         input_fields=fields,
+        input_binding="columns" if args.input_fields else "roles",
         pass_definition=args.pass_definition,
         rule_pattern=args.pattern,
         source_annotation_ids=source_ids,

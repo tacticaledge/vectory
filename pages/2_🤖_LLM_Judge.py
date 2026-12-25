@@ -112,39 +112,40 @@ st.info(f"{icon} **{label}** - {desc}")
 
 # Optional promoted evaluator from Error Analysis or a portable JSON artifact.
 promoted_evaluator_options = {}
-for stored_id, stored_definition in st.session_state.get("promoted_evaluators", {}).items():
-    try:
-        promoted_evaluator_options[stored_id] = validate_evaluator_definition(
-            stored_definition, required_kind="llm_judge"
-        )
-    except (TypeError, ValueError) as error:
-        st.warning(f"Ignoring incompatible promoted evaluator {stored_id!r}: {error}")
-uploaded_evaluator = st.file_uploader(
-    "Optional promoted evaluator definition",
-    type=["json"],
-    help="Load a binary evaluator exported from the Error Analysis taxonomy dashboard.",
-)
-uploaded_evaluator_id = None
-if uploaded_evaluator is not None:
-    try:
-        uploaded_bytes = uploaded_evaluator.getvalue()
-        uploaded_definition = validate_evaluator_definition(
-            json.loads(uploaded_bytes), required_kind="llm_judge"
-        )
-        uploaded_evaluator_id = uploaded_definition["evaluator_id"]
-        st.caption(f"Imported evaluator SHA-256: {hashlib.sha256(uploaded_bytes).hexdigest()}")
-        import_approved = st.checkbox(
-            "I reviewed this imported evaluator prompt and approve sending selected records "
-            "and embedded expert examples to the chosen model provider.",
-            key=f"approve-imported-evaluator-{uploaded_evaluator_id}",
-        )
-        if import_approved:
-            uploaded_definition["_imported_untrusted"] = True
-            promoted_evaluator_options[uploaded_evaluator_id] = uploaded_definition
-        else:
-            st.info("The imported evaluator remains disabled until you explicitly approve its prompt.")
-    except (json.JSONDecodeError, TypeError, ValueError) as error:
-        st.error(f"Could not load evaluator definition: {error}")
+if data_source_type == DataSourceType.TABULAR:
+    for stored_id, stored_definition in st.session_state.get("promoted_evaluators", {}).items():
+        try:
+            promoted_evaluator_options[stored_id] = validate_evaluator_definition(
+                stored_definition, required_kind="llm_judge"
+            )
+        except (TypeError, ValueError) as error:
+            st.warning(f"Ignoring incompatible promoted evaluator {stored_id!r}: {error}")
+    uploaded_evaluator = st.file_uploader(
+        "Optional promoted evaluator definition",
+        type=["json"],
+        help="Load a binary evaluator exported from the Error Analysis taxonomy dashboard.",
+    )
+    uploaded_evaluator_id = None
+    if uploaded_evaluator is not None:
+        try:
+            uploaded_bytes = uploaded_evaluator.getvalue()
+            uploaded_definition = validate_evaluator_definition(
+                json.loads(uploaded_bytes), required_kind="llm_judge"
+            )
+            uploaded_evaluator_id = uploaded_definition["evaluator_id"]
+            st.caption(f"Imported evaluator SHA-256: {hashlib.sha256(uploaded_bytes).hexdigest()}")
+            import_approved = st.checkbox(
+                "I reviewed this imported evaluator prompt and approve sending selected records "
+                "and embedded expert examples to the chosen model provider.",
+                key=f"approve-imported-evaluator-{uploaded_evaluator_id}",
+            )
+            if import_approved:
+                uploaded_definition["_imported_untrusted"] = True
+                promoted_evaluator_options[uploaded_evaluator_id] = uploaded_definition
+            else:
+                st.info("The imported evaluator remains disabled until you explicitly approve its prompt.")
+        except (json.JSONDecodeError, TypeError, ValueError) as error:
+            st.error(f"Could not load evaluator definition: {error}")
 
 # Configuration section
 section_header("⚙️ Configuration", style="primary")
@@ -292,6 +293,10 @@ with st.expander("🔧 Advanced Settings"):
         use_custom_prompt = True
         custom_prompt = selected_promoted_evaluator["prompt"]
         st.text("Evaluator fields: " + ", ".join(selected_promoted_evaluator["input_fields"]))
+        if selected_promoted_evaluator.get("input_binding") == "roles":
+            st.caption("Input, output and reference use the Dataset page column mapping.")
+        else:
+            st.caption("Fields use exact column names from the evaluator.")
         st.caption("Prompt supplied by the promoted evaluator definition")
         st.code(custom_prompt, language=None)
     else:
@@ -378,7 +383,9 @@ def judge_batch(frame):
     if selected_promoted_evaluator:
         records = json.loads(frame.to_json(orient="records"))
         inputs = [promoted_input(row, selected_promoted_evaluator["input_fields"],
-                                 mapping_dict, include_reference) for row in records]
+                                 mapping_dict, include_reference,
+                                 binding=selected_promoted_evaluator.get("input_binding", "columns"))
+                  for row in records]
         return [""] * len(inputs), None, inputs
     return (
         frame[mapping_dict["output"]].astype(str).tolist(),

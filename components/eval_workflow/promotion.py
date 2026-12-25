@@ -34,11 +34,11 @@ def promoted_consent_key(provider, model, definition, mapping, include_reference
     return "trace-consent-" + hashlib.sha256(encoded).hexdigest()
 
 
-def promoted_input(record, fields, mapping, include_reference=True):
+def promoted_input(record, fields, mapping, include_reference=True, *, binding="columns"):
     """Project a row onto the reviewed field list, retaining structured tool evidence."""
     values = {}
     for field in fields:
-        key = _mapped_field(field, mapping)
+        key = _mapped_field(field, mapping) if binding == "roles" else field
         if not include_reference and (field in ("expected", "reference") or key == mapping.get("expected")):
             continue
         if key is not None and key in record:
@@ -157,6 +157,7 @@ def build_evaluator_definition(
     *,
     kind: str = "llm_judge",
     input_fields: Sequence[str] | None = None,
+    input_binding: str | None = None,
     pass_definition: str | None = None,
     rule_pattern: str | None = None,
     source_annotation_ids: Sequence[int | str] | None = None,
@@ -202,6 +203,7 @@ def build_evaluator_definition(
         "kind": kind,
         "status": "draft_unvalidated",
         "input_fields": fields,
+        "input_binding": input_binding or ("columns" if input_fields else "roles"),
         "failure_mode": {
             "name": name,
             "description": description,

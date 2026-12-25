@@ -371,7 +371,7 @@ def _empty_export(value: Any) -> bool:
         return False
     levels = set(value).intersection((*SPAN_KEYS, "spans"))
     if len(levels) != 1 or set(value) - levels - {"scope", "resource", "schemaUrl", "schema_url",
-                                                   "instrumentationLibrary"}:
+                                                   "instrumentationLibrary", "instrumentation_library"}:
         return False
     key = levels.pop()
     entries = value[key]
@@ -703,9 +703,6 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     # one export agree on the labels they report.
     attributes = [nodes[span_id]["attributes"] for span_id in ranked]
     resource = next((nodes[span_id]["resource"] for span_id in ranked if nodes[span_id]["resource"]), {})
-    asked = [event for event in events if event.get("role") == "user" and "output_index" not in event and event.get("content")]
-    if not asked:
-        asked = [event for event in events if event.get("legacy_prompt") and event.get("content")]
     # Neither completion order nor candidate index establishes which draft
     # the application selected. Require one authoritative span and one reply.
     roots = [e for e in events if e["depth"] == 0]
@@ -713,6 +710,19 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     if not answered:
         answered = [e for e in roots if e.get("operation") in REPLY_OPERATIONS]
     answer = _answer_text(answered[0]) if len(answered) == 1 else None
+    # Only pair a reply with a request from the same branch. The agent
+    # may have captured the user turn on a nested chat call.
+    branch = {e["span_id"] for e in answered}
+    pending = list(branch)
+    while pending:
+        for child in children.get(pending.pop(), []):
+            if child not in branch and nodes[child]["operation"] in (*AGENT_OPERATIONS, *REPLY_OPERATIONS):
+                branch.add(child)
+                pending.append(child)
+    candidates = [e for e in events if e["span_id"] in branch and "output_index" not in e and e.get("content")]
+    asked = [e for e in candidates if e.get("role") == "user"]
+    if not asked:
+        asked = [e for e in candidates if e.get("legacy_prompt")]
     metadata = {
         "source": "opentelemetry",
         "span_count": len(retained),
