@@ -837,14 +837,18 @@ def test_opaque_tool_payloads_keep_their_encoding():
     assert result["output"] == {"bytesValue": "AQI="}
 
 
-def test_plain_prompt_is_only_a_fallback_for_explicit_user_content():
+def test_plain_prompt_is_preserved_but_competing_root_inputs_are_ambiguous():
     old = span("a", end=1, **{"gen_ai.operation.name": "chat", "gen_ai.prompt": "Legacy prompt"})
     record = convert_otel_spans([old])[0]
     assert record["input"] == "Legacy prompt"
     assert record["events"][0]["role"] == "unknown"
     current = span("b", start=2, end=3, **{"gen_ai.operation.name": "chat",
                                            "gen_ai.input.messages": messages("user", "Real turn")})
-    assert convert_otel_spans([old, current])[0]["input"] is None
+    assert convert_otel_spans([current])[0]["input"] == "Real turn"
+    for order in ([old, current], [current, old]):
+        combined = convert_otel_spans(order)[0]
+        assert combined["input"] is None and combined["output"] is None
+        assert {e.get("content") for e in combined["events"]} >= {"Legacy prompt", "Real turn"}
 
 
 def test_single_chat_answers_its_last_user_turn():
