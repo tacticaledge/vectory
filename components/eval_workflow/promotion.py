@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -20,20 +21,17 @@ DEFAULT_INPUT_FIELDS = ("input", "output", "reference", "trace", "events")
 
 
 def _mapped_field(field, mapping):
-    """Use the same column resolution for the consent check and the request."""
+    """Resolve logical evaluator fields against the Dataset page selection."""
     aliases = {"input": mapping.get("input"), "output": mapping.get("output"),
                "reference": mapping.get("expected")}
     return aliases.get(field) or field
 
 
-def includes_trace_evidence(definition, columns, mapping):
-    """Gate both live evidence and trace fields embedded in a promoted prompt."""
-    selected = {_mapped_field(field, mapping) for field in definition["input_fields"]}
-    trace_keys = {"trace", "events"}
-    return bool(trace_keys.intersection(selected, columns)) or any(
-        trace_keys.intersection(example.get("input") or {})
-        for example in definition.get("expert_examples", [])
-    )
+def promoted_consent_key(provider, model, definition, mapping, include_reference, records):
+    """Every promoted prompt needs approval, including arbitrary column names."""
+    scope = [provider, model, definition, mapping, include_reference, records]
+    encoded = json.dumps(scope, default=str, sort_keys=True).encode()
+    return "trace-consent-" + hashlib.sha256(encoded).hexdigest()
 
 
 def promoted_input(record, fields, mapping, include_reference=True):

@@ -764,7 +764,7 @@ def test_failed_tool_reaches_a_promoted_judge_without_unselected_fields():
 
 
 def test_mapped_fields_win_and_embedded_traces_require_consent():
-    from components.eval_workflow.promotion import includes_trace_evidence, promoted_input
+    from components.eval_workflow.promotion import promoted_consent_key, promoted_input
 
     mapping = {"input": "query", "output": "response", "expected": "gold"}
     row = {"input": "wrong", "output": "wrong", "reference": "wrong",
@@ -773,11 +773,31 @@ def test_mapped_fields_win_and_embedded_traces_require_consent():
     assert json.loads(promoted_input(row, fields, mapping)) == {
         "input": "Q", "output": "A", "reference": "B", "extra": "C"}
     assert "reference" not in json.loads(promoted_input(row, fields, mapping, False))
-    definition = {"input_fields": fields}
-    assert not includes_trace_evidence(definition, row, mapping)
-    definition["expert_examples"] = [{"input": {"events": [{"type": "tool_result"}]}}]
-    assert includes_trace_evidence(definition, row, mapping)
-    assert includes_trace_evidence({"input_fields": ["input"]}, ["events"], {"input": "events"})
+    definition = {"input_fields": ["custom_history"], "expert_examples": [{"input": {"logs": "private"}}]}
+    args = ["provider", "model", definition, mapping, True, '[{"custom_history":"one"}]']
+    original = promoted_consent_key(*args)
+    for index, change in enumerate(["other", "different", {"input_fields": ["custom_history"]},
+                                    {}, False, '[{"custom_history":"two"}]']):
+        assert promoted_consent_key(*args[:index], change, *args[index + 1:]) != original
+
+
+def test_opaque_tool_payloads_keep_their_encoding():
+    tool = span("a", end=1, **{"gen_ai.operation.name": "execute_tool",
+                               "gen_ai.tool.call.arguments": {"bytesValue": "AP8="},
+                               "gen_ai.tool.call.result": {"bytes_value": "AQI="}})
+    call, result = convert_otel_spans([tool])[0]["events"]
+    assert call["input"] == {"bytesValue": "AP8="}
+    assert result["output"] == {"bytesValue": "AQI="}
+
+
+def test_plain_prompt_is_only_a_fallback_for_explicit_user_content():
+    old = span("a", end=1, **{"gen_ai.operation.name": "chat", "gen_ai.prompt": "Legacy prompt"})
+    record = convert_otel_spans([old])[0]
+    assert record["input"] == "Legacy prompt"
+    assert record["events"][0]["role"] == "unknown"
+    current = span("b", start=2, end=3, **{"gen_ai.operation.name": "chat",
+                                           "gen_ai.input.messages": messages("user", "Real turn")})
+    assert convert_otel_spans([old, current])[0]["input"] == "Real turn"
 
 
 def test_legacy_snake_case_export_in_cli_and_dataset(tmp_path, capsys):

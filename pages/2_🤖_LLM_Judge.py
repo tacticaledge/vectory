@@ -22,7 +22,7 @@ from components.evaluators.llm_judge import (
     summarize_usage,
 )
 from components.eval_workflow import validate_evaluator_definition
-from components.eval_workflow.promotion import includes_trace_evidence, promoted_input
+from components.eval_workflow.promotion import promoted_consent_key, promoted_input
 from components.provider_ui import PROVIDERS, provider_credentials, provider_label
 from components.ui import (
     inject_custom_css,
@@ -365,14 +365,12 @@ Reasoning: [Your explanation]"""
     else:
         max_samples = len(df)
 
-if selected_promoted_evaluator and includes_trace_evidence(selected_promoted_evaluator, df.columns, mapping_dict):
-    st.warning(f"Review the evaluator prompt in Advanced Settings before continuing with {provider} ({model}). Trace fields and expert examples may contain private messages and tool arguments. Only continue if you can share these fields with this provider.")
-    consent_scope = hashlib.sha256(json.dumps(
-        [provider, model, selected_promoted_evaluator, mapping_dict, include_reference,
-         df.to_json(orient="records")], default=str, sort_keys=True
-    ).encode()).hexdigest()
-    if not st.checkbox("Include selected trace evidence and examples in requests to this provider",
-                       key=f"trace-consent-{consent_scope}"):
+if selected_promoted_evaluator:
+    st.warning(f"Review the prompt in Advanced Settings. Selected fields and expert examples can include "
+               f"private messages and tool arguments. Confirm you can share them with {provider} ({model}).")
+    key = promoted_consent_key(provider, model, selected_promoted_evaluator, mapping_dict,
+                               include_reference, df.to_json(orient="records"))
+    if not st.checkbox("Send selected fields and expert examples to this provider", key=key):
         st.stop()
 
 

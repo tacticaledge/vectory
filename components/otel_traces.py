@@ -42,6 +42,7 @@ class TraceEvent(TypedDict, total=False):
     depth: int
     timestamp: str | None
     role: str
+    legacy_prompt: bool
     captured_role: str
     content: str
     operation: str | None
@@ -120,7 +121,7 @@ def _mapping(value: Any) -> dict[str, Any]:
 
 
 def _any_value(value: Any) -> Any:
-    """Decode one OTLP AnyValue. Opaque bytes decode as None rather than as text."""
+    """Decode one OTLP AnyValue. Keep opaque OTLP bytes tagged and base64-encoded."""
     if not isinstance(value, dict):
         return value
     for key in ("stringValue", "string_value", "doubleValue", "double_value", "boolValue", "bool_value"):
@@ -136,8 +137,9 @@ def _any_value(value: Any) -> Any:
     for key in ("kvlistValue", "kvlist_value"):
         if key in value:
             return _attributes(_mapping(value[key]).get("values"))
-    if "bytesValue" in value or "bytes_value" in value:
-        return None
+    for key in ("bytesValue", "bytes_value"):
+        if key in value:
+            return {"bytesValue": value[key]}
     return value
 
 
@@ -514,13 +516,17 @@ def _opening_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
             events.append({"type": "message", "role": "system", "content": content, **_base(node, depth)})
     start = _moment(node)
     conversation = _label(attributes, "gen_ai.conversation.id")
-    inputs = _messages(_first(attributes, "gen_ai.input.messages", "gen_ai.prompt"))
+    raw_input = _first(attributes, "gen_ai.input.messages")
+    legacy = raw_input is None
+    inputs = _messages(attributes.get("gen_ai.prompt") if legacy else raw_input)
     turns = [(message["role"], message["content"]) for message in inputs]
     # Preserve every input. A match is only a hint for reviewers.
     recorded = history.setdefault(conversation, []) if turns and conversation and start is not None else []
     overlap = _possible_replay(recorded, turns) if recorded else 0
     for index, (role, content) in enumerate(turns):
         event = {"type": "message", "role": role, "content": content, **_base(node, depth)}
+        if legacy and role == "unknown":
+            event["legacy_prompt"] = True
         metadata = {k: v for k, v in inputs[index].items() if k not in ("role", "content")}
         if metadata:
             event["message_metadata"] = metadata
@@ -698,6 +704,8 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     attributes = [nodes[span_id]["attributes"] for span_id in ranked]
     resource = next((nodes[span_id]["resource"] for span_id in ranked if nodes[span_id]["resource"]), {})
     asked = [event for event in events if event.get("role") == "user" and "output_index" not in event and event.get("content")]
+    if not asked:
+        asked = [event for event in events if event.get("legacy_prompt") and event.get("content")]
     # Neither completion order nor candidate index establishes which draft
     # the application selected. Require one authoritative span and one reply.
     roots = [e for e in events if e["depth"] == 0]
