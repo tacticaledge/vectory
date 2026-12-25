@@ -770,14 +770,16 @@ def test_mapped_fields_win_and_embedded_traces_require_consent():
     mapping = {"input": "query", "output": "response", "expected": "gold"}
     row = {"input": "wrong", "output": "wrong", "reference": "wrong",
            "query": "Q", "response": "A", "gold": "B", "extra": "C"}
-    for missing in (row, dict(row, events=None)):
+    for missing in (row, dict(row, events=None), dict(row, events=[]), dict(row, events=" ")):
         with pytest.raises(ValueError, match="Missing selected evaluator field: events"):
             promoted_input(missing, ["output", "events"], mapping)
     fields = ["input", "output", "reference", "extra"]
     assert json.loads(promoted_input(row, fields, mapping)) == {key: row[key] for key in fields}
     assert json.loads(promoted_input(row, fields, mapping, binding="roles")) == {
         "input": "Q", "output": "A", "reference": "B", "extra": "C"}
-    assert "reference" not in json.loads(promoted_input(row, fields, mapping, False))
+    assert "reference" not in json.loads(promoted_input(row, fields, mapping, False, binding="roles"))
+    literal = json.loads(promoted_input(row, fields + ["gold"], mapping, False))
+    assert literal["reference"] == row["reference"] and "gold" not in literal
     definition = {"input_fields": ["custom_history"], "expert_examples": [{"input": {"logs": "private"}}]}
     args = ["provider", "model", definition, mapping, True, '[{"custom_history":"one"}]']
     original = promoted_consent_key(*args)
@@ -842,7 +844,18 @@ def test_plain_prompt_is_only_a_fallback_for_explicit_user_content():
     assert record["events"][0]["role"] == "unknown"
     current = span("b", start=2, end=3, **{"gen_ai.operation.name": "chat",
                                            "gen_ai.input.messages": messages("user", "Real turn")})
-    assert convert_otel_spans([old, current])[0]["input"] == "Real turn"
+    assert convert_otel_spans([old, current])[0]["input"] is None
+
+
+def test_single_chat_answers_its_last_user_turn():
+    chat = span("a", end=1, **{"gen_ai.operation.name": "chat",
+        "gen_ai.input.messages": [{"role": "user", "content": "First"},
+                                  {"role": "assistant", "content": "Earlier"},
+                                  {"role": "user", "content": "Second"}],
+        "gen_ai.output.messages": messages("assistant", "Last")})
+    record = convert_otel_spans([chat])[0]
+    assert (record["input"], record["output"]) == ("Second", "Last")
+    assert record["events"][0]["content"] == "First"
 
 
 def test_agent_tool_chat_preserves_nested_model_and_prefers_outer_request():

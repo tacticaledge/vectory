@@ -247,9 +247,10 @@ with col2:
             )
 
     include_reference = st.checkbox(
-        "Include reference in prompt",
+        "Include the mapped reference from current rows" if selected_promoted_evaluator else "Include reference in prompt",
         value=True,
-        help="Whether to show the reference/expected output to the judge"
+        help=("The stored prompt and expert examples remain intact." if selected_promoted_evaluator
+              else "Whether to show the reference/expected output to the judge")
     )
 
     rate_limit = st.slider(
@@ -373,6 +374,9 @@ Reasoning: [Your explanation]"""
         max_samples = len(df)
 
 if selected_promoted_evaluator:
+    if not include_reference:
+        st.info("The reference setting only filters current rows. The stored prompt and expert examples "
+                "may still include references. Review them in Advanced Settings before sharing.")
     st.warning(f"Review the prompt in Advanced Settings. Selected fields and expert examples can include "
                f"private messages and tool arguments. Confirm you can share them with {provider} ({model}).")
     consent_key = promoted_consent_key(provider, model, selected_promoted_evaluator, mapping_dict,

@@ -737,6 +737,15 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     asked = [e for e in candidates if e.get("role") == "user"]
     if not asked:
         asked = [e for e in candidates if e.get("legacy_prompt")]
+    prompt = asked[0]["content"] if asked else None
+    if len(answered) == 1 and answered[0]["operation"] in REPLY_OPERATIONS:
+        # A chat completion answers its latest user turn. Never borrow a
+        # prompt from a subcall. Agent records retain their initiating turn.
+        direct = [e for e in candidates if e["span_id"] == answered[0]["span_id"]]
+        turns = [e for e in direct if e.get("role") == "user"] or [e for e in direct if e.get("legacy_prompt")]
+        prompt = turns[-1]["content"] if turns else None
+    elif len({e["span_id"] for e in answered}) > 1:
+        prompt = None
     metadata = {
         "source": "opentelemetry",
         "span_count": len(retained),
@@ -747,7 +756,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     return {
         "trace_id": trace_id,
         "model": _shared(attributes, "gen_ai.response.model", "gen_ai.request.model"),
-        "input": asked[0]["content"] if asked else None,
+        "input": prompt,
         "output": answer,
         "events": events,
         "usage": _totals(events),
