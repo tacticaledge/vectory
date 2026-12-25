@@ -22,6 +22,7 @@ from components.evaluators.llm_judge import (
     summarize_usage,
 )
 from components.eval_workflow import validate_evaluator_definition
+from components.eval_workflow.promotion import evaluator_binding, promoted_consent_key, promoted_input, result_evidence
 from components.provider_ui import PROVIDERS, provider_credentials, provider_label
 from components.ui import (
     inject_custom_css,
@@ -77,16 +78,13 @@ data_source_type = st.session_state.get("data_source_type", DataSourceType.TABUL
 df = st.session_state.dataset
 
 # For tabular data, check column mapping
-mapping = st.session_state.column_mapping
+mapping = st.session_state.get("column_mapping") or ColumnMapping()
 if isinstance(mapping, dict):
     aliases = {"input": "input_col", "output": "output_col", "expected": "expected_col"}
     mapping = ColumnMapping(**{aliases.get(key, key): value for key, value in mapping.items() if value})
 
 # Different handling based on data source type
 if data_source_type == DataSourceType.TABULAR:
-    if not mapping.output_col:
-        st.warning("⚠️ Please configure column mapping on the Dataset page.")
-        st.stop()
     mapping_dict = {
         "input": mapping.input_col,
         "output": mapping.output_col,
@@ -111,39 +109,41 @@ st.info(f"{icon} **{label}** - {desc}")
 
 # Optional promoted evaluator from Error Analysis or a portable JSON artifact.
 promoted_evaluator_options = {}
-for stored_id, stored_definition in st.session_state.get("promoted_evaluators", {}).items():
-    try:
-        promoted_evaluator_options[stored_id] = validate_evaluator_definition(
-            stored_definition, required_kind="llm_judge"
-        )
-    except (TypeError, ValueError) as error:
-        st.warning(f"Ignoring incompatible promoted evaluator {stored_id!r}: {error}")
-uploaded_evaluator = st.file_uploader(
-    "Optional promoted evaluator definition",
-    type=["json"],
-    help="Load a binary evaluator exported from the Error Analysis taxonomy dashboard.",
-)
-uploaded_evaluator_id = None
-if uploaded_evaluator is not None:
-    try:
-        uploaded_bytes = uploaded_evaluator.getvalue()
-        uploaded_definition = validate_evaluator_definition(
-            json.loads(uploaded_bytes), required_kind="llm_judge"
-        )
-        uploaded_evaluator_id = uploaded_definition["evaluator_id"]
-        st.caption(f"Imported evaluator SHA-256: {hashlib.sha256(uploaded_bytes).hexdigest()}")
-        import_approved = st.checkbox(
-            "I reviewed this imported evaluator prompt and approve sending selected records "
-            "and embedded expert examples to the chosen model provider.",
-            key=f"approve-imported-evaluator-{uploaded_evaluator_id}",
-        )
-        if import_approved:
-            uploaded_definition["_imported_untrusted"] = True
-            promoted_evaluator_options[uploaded_evaluator_id] = uploaded_definition
-        else:
-            st.info("The imported evaluator remains disabled until you explicitly approve its prompt.")
-    except (json.JSONDecodeError, TypeError, ValueError) as error:
-        st.error(f"Could not load evaluator definition: {error}")
+if data_source_type == DataSourceType.TABULAR:
+    for stored_id, stored_definition in st.session_state.get("promoted_evaluators", {}).items():
+        try:
+            promoted_evaluator_options[stored_id] = validate_evaluator_definition(
+                stored_definition, required_kind="llm_judge"
+            )
+        except (TypeError, ValueError) as error:
+            st.warning(f"Ignoring incompatible promoted evaluator {stored_id!r}: {error}")
+    uploaded_evaluator = st.file_uploader(
+        "Optional promoted evaluator definition",
+        type=["json"],
+        help="Load a binary evaluator exported from the Error Analysis taxonomy dashboard.",
+    )
+    uploaded_evaluator_id = None
+    if uploaded_evaluator is not None:
+        try:
+            uploaded_bytes = uploaded_evaluator.getvalue()
+            uploaded_definition = validate_evaluator_definition(
+                json.loads(uploaded_bytes), required_kind="llm_judge"
+            )
+            uploaded_evaluator_id = uploaded_definition["evaluator_id"]
+            upload_digest = hashlib.sha256(uploaded_bytes).hexdigest()
+            st.caption(f"Imported evaluator SHA-256: {upload_digest}")
+            import_approved = st.checkbox(
+                "I reviewed this imported evaluator prompt and approve sending selected records "
+                "and embedded expert examples to the chosen model provider.",
+                key=f"approve-imported-evaluator-{upload_digest}",
+            )
+            if import_approved:
+                uploaded_definition["_imported_untrusted"] = True
+                promoted_evaluator_options[uploaded_evaluator_id] = uploaded_definition
+            else:
+                st.info("The imported evaluator remains disabled until you explicitly approve its prompt.")
+        except (json.JSONDecodeError, TypeError, ValueError) as error:
+            st.error(f"Could not load evaluator definition: {error}")
 
 # Configuration section
 section_header("⚙️ Configuration", style="primary")
@@ -203,6 +203,10 @@ with col2:
         if promoted_choice != "None":
             selected_promoted_evaluator = promoted_evaluator_options[promoted_choice]
 
+    if data_source_type == DataSourceType.TABULAR and not selected_promoted_evaluator and not mapping.output_col:
+        st.warning("Select a promoted evaluator or configure an output column on the Dataset page.")
+        st.stop()
+
     if selected_promoted_evaluator:
         decision_mode = "binary"
         criteria_type = "custom"
@@ -243,9 +247,10 @@ with col2:
             )
 
     include_reference = st.checkbox(
-        "Include reference in prompt",
+        "Include the mapped reference from current rows" if selected_promoted_evaluator else "Include reference in prompt",
         value=True,
-        help="Whether to show the reference/expected output to the judge"
+        help=("The stored prompt and expert examples remain intact." if selected_promoted_evaluator
+              else "Whether to show the reference/expected output to the judge")
     )
 
     rate_limit = st.slider(
@@ -289,10 +294,12 @@ else:
 with st.expander("🔧 Advanced Settings"):
     if selected_promoted_evaluator:
         use_custom_prompt = True
-        custom_prompt = selected_promoted_evaluator["prompt"].replace(
-            "{{evaluation_input}}",
-            "Original input: {input}\nResponse: {output}\nReference: {reference}",
-        )
+        custom_prompt = selected_promoted_evaluator["prompt"]
+        st.text("Evaluator fields: " + ", ".join(selected_promoted_evaluator["input_fields"]))
+        if evaluator_binding(selected_promoted_evaluator) == "roles":
+            st.caption("Input, output and reference use the Dataset page column mapping.")
+        else:
+            st.caption("Fields use exact column names from the evaluator.")
         st.caption("Prompt supplied by the promoted evaluator definition")
         st.code(custom_prompt, language=None)
     else:
@@ -366,6 +373,33 @@ Reasoning: [Your explanation]"""
     else:
         max_samples = len(df)
 
+if selected_promoted_evaluator:
+    if not include_reference:
+        st.info("The reference setting only filters current rows. The stored prompt and expert examples "
+                "may still include references. Review them in Advanced Settings before sharing.")
+    st.warning(f"Review the prompt in Advanced Settings. Selected fields and expert examples can include "
+               f"private messages and tool arguments. Confirm you can share them with {provider} ({model}).")
+    consent_key = promoted_consent_key(provider, model, selected_promoted_evaluator, mapping_dict,
+                               include_reference, df.to_json(orient="records"))
+    if not st.checkbox("Send selected fields and expert examples to this provider", key=consent_key):
+        st.stop()
+
+
+def judge_batch(frame):
+    if selected_promoted_evaluator:
+        records = json.loads(frame.to_json(orient="records"))
+        inputs = [promoted_input(row, selected_promoted_evaluator["input_fields"],
+                                 mapping_dict, include_reference,
+                                 binding=evaluator_binding(selected_promoted_evaluator))
+                  for row in records]
+        return [""] * len(inputs), None, inputs
+    return (
+        frame[mapping_dict["output"]].astype(str).tolist(),
+        frame[mapping_dict["expected"]].astype(str).tolist() if mapping_dict.get("expected") else None,
+        frame[mapping_dict["input"]].astype(str).tolist() if mapping_dict.get("input") else None,
+    )
+
+
 # Cost estimation
 st.markdown("<br>", unsafe_allow_html=True)
 section_header("💰 Cost Estimate", style="warning")
@@ -374,7 +408,8 @@ num_samples = int(max_samples)
 measure_key = (
     provider, model, decision_mode, criteria_type, custom_criteria, include_reference, custom_prompt,
     num_samples, tuple(mapping_dict.items()),
-    int(pd.util.hash_pandas_object(df.head(num_samples), index=True).sum()),
+    hashlib.sha256(df.head(num_samples).to_json().encode()).hexdigest(),
+    consent_key if selected_promoted_evaluator else None,
 )
 measured = st.session_state.get("llm_judge_measured_tokens")
 measured_input = measured["input_tokens_per_sample"] if measured and measured["key"] == measure_key else None
@@ -417,11 +452,7 @@ if (
             include_reference=include_reference,
             decision_mode=decision_mode,
         )
-        tokens_per_sample = measuring_evaluator.measure_input_tokens(
-            sample_df[mapping_dict["output"]].astype(str).tolist(),
-            sample_df[mapping_dict["expected"]].astype(str).tolist() if mapping_dict.get("expected") else None,
-            sample_df[mapping_dict["input"]].astype(str).tolist() if mapping_dict.get("input") else None,
-        )
+        tokens_per_sample = measuring_evaluator.measure_input_tokens(*judge_batch(sample_df))
     except Exception as e:
         st.error(f"Token counting failed: {e}")
     else:
@@ -451,9 +482,11 @@ else:
 
         if data_source_type == DataSourceType.TABULAR:
             # Standard tabular evaluation with column mapping
-            outputs = eval_df[mapping_dict["output"]].astype(str).tolist()
-            references = eval_df[mapping_dict["expected"]].astype(str).tolist() if mapping_dict.get("expected") else None
-            inputs = eval_df[mapping_dict["input"]].astype(str).tolist() if mapping_dict.get("input") else None
+            try:
+                outputs, references, inputs = judge_batch(eval_df)
+            except ValueError as error:
+                st.error(str(error))
+                st.stop()
             effective_prompt = custom_prompt if use_custom_prompt else None
 
         elif data_source_type == DataSourceType.DOCUMENT:
@@ -537,6 +570,8 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
             status_text.empty()
             progress_bar.progress(1.0)
 
+            if selected_promoted_evaluator:
+                results["judge_evidence"] = inputs
             # Store results
             st.session_state.evaluation_results["llm_judge"] = results
 
@@ -655,8 +690,7 @@ Note: This evaluation is based on image metadata. For full visual analysis, visi
             # Detailed results
             section_header("📋 Detailed Results", style="primary")
 
-            display_cols = [c for c in [mapping_dict["input"], mapping_dict["expected"], mapping_dict["output"]] if c]
-            display_df = eval_df[display_cols].reset_index(drop=True).copy()
+            display_df = result_evidence(eval_df, mapping_dict, inputs if selected_promoted_evaluator else None)
             if decision_mode == "binary":
                 display_df["Verdict"] = get_result_column(results, "verdict").values
                 display_df["Critique"] = get_result_column(results, "reasoning").values

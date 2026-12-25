@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -14,6 +15,67 @@ from .schemas import (
     parse_evaluator_definition,
 )
 from .validation import normalize_binary_label
+
+
+DEFAULT_INPUT_FIELDS = ("input", "output", "reference", "trace", "events")
+
+
+def _mapped_field(field, mapping):
+    """Resolve logical evaluator fields against the Dataset page selection."""
+    aliases = {"input": mapping.get("input"), "output": mapping.get("output"),
+               "reference": mapping.get("expected")}
+    return aliases.get(field) or field
+
+
+def promoted_consent_key(provider, model, definition, mapping, include_reference, records):
+    """Every promoted prompt needs approval, including arbitrary column names."""
+    scope = [provider, model, definition, mapping, include_reference, records]
+    encoded = json.dumps(scope, default=str, sort_keys=True).encode()
+    return "trace-consent-" + hashlib.sha256(encoded).hexdigest()
+
+
+def evaluator_binding(definition):
+    """Only new artifacts explicitly declaring columns require every field."""
+    if definition.get("input_binding"):
+        return definition["input_binding"]
+    if tuple(definition["input_fields"]) == DEFAULT_INPUT_FIELDS[:-1]:
+        return "roles"
+    return "legacy"
+
+
+def complete_fields(frame, candidates):
+    """Default to fields with evidence on every row, including event-only traces."""
+    return [field for field in dict.fromkeys(candidates)
+            if field in frame.columns and frame[field].notna().all()
+            and frame[field].map(_has_content).all()]
+
+
+def result_evidence(frame, mapping, projected=None):
+    """Use the same projected JSON as the provider for promoted results and exports."""
+    if projected is not None:
+        evidence = frame.iloc[:, :0].reset_index(drop=True).copy()
+        evidence["Judge evidence"] = projected
+        return evidence
+    fields = [mapping.get(k) for k in ("input", "expected", "output")]
+    return frame[[key for key in dict.fromkeys(fields) if key]].reset_index(drop=True).copy()
+
+
+def promoted_input(record, fields, mapping, include_reference=True, *, binding="columns"):
+    """Project a row onto the reviewed field list, retaining structured tool evidence."""
+    values = {}
+    for field in fields:
+        key = _mapped_field(field, mapping) if binding == "roles" else field
+        is_reference = (key == mapping.get("expected") or
+                        (binding != "columns" and field in ("expected", "reference")))
+        if not include_reference and is_reference:
+            continue
+        if binding == "columns" and not _has_content(record.get(key)):
+            raise ValueError(f"Missing selected evaluator field: {field}. Check the dataset before judging.")
+        if key is not None and key in record:
+            values[field] = record[key]
+    if not any(_has_content(v) for v in values.values()):
+        raise ValueError("No selected evaluator fields are available for this row.")
+    return json.dumps(values, ensure_ascii=False, default=str, allow_nan=False)
 
 
 def _slugify(value: str) -> str:
@@ -125,6 +187,7 @@ def build_evaluator_definition(
     *,
     kind: str = "llm_judge",
     input_fields: Sequence[str] | None = None,
+    input_binding: str | None = None,
     pass_definition: str | None = None,
     rule_pattern: str | None = None,
     source_annotation_ids: Sequence[int | str] | None = None,
@@ -142,7 +205,7 @@ def build_evaluator_definition(
 
     evaluator_id = f"failure-{_slugify(name)}"
     examples = _example_texts(failure_mode)
-    fields = list(input_fields or ["input", "output", "reference", "trace"])
+    fields = list(input_fields or DEFAULT_INPUT_FIELDS)
     pass_text = pass_definition or (
         f"The failure mode '{name}' is not present. The output satisfies the relevant requirement."
     )
@@ -170,6 +233,7 @@ def build_evaluator_definition(
         "kind": kind,
         "status": "draft_unvalidated",
         "input_fields": fields,
+        "input_binding": input_binding or ("columns" if input_fields else "roles"),
         "failure_mode": {
             "name": name,
             "description": description,

@@ -27,7 +27,7 @@ vectory interpret run match.jsonl --model-dir ./approved-snapshot --out match.js
 vectory interpret inspect match.json
 ```
 
-Each of four prompts runs with the action labels in both orders. The first two wordings are development examples. The last two test new wording. Check the baseline signs, reverse swap, identity swap and color control. Keep inconclusive cases in the count. A measured pair only qualifies for intervention analysis.
+Each of four prompts runs with the action labels in both orders. The two development examples use different status words in the same question template. The two held-out examples each use a new template. Check the baseline signs, reverse swap, identity swap and color control. Keep inconclusive cases in the count. A measured pair only qualifies for intervention analysis.
 
 ### Project studies
 

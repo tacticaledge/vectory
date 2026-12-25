@@ -60,7 +60,7 @@ from components.evaluators.rubric import (
 )
 from components.intervals import DEFAULT_CONFIDENCE, format_interval
 
-from . import __version__, interpret, trace_check
+from . import __version__, interpret, trace_check, trace_import
 
 # The column `vectory agreement` names disagreeing records by, used when the annotations
 # carry it and no other column was requested.
@@ -363,7 +363,8 @@ def run_promote(args: argparse.Namespace) -> int:
     if args.failure_mode not in taxonomy:
         available = ", ".join(sorted(taxonomy)) or "none"
         raise ValueError(f"Unknown failure mode {args.failure_mode!r}. Available modes: {available}")
-    fields = args.input_fields or ["input", "output", "reference", "trace"]
+    from components.eval_workflow.promotion import DEFAULT_INPUT_FIELDS
+    fields = args.input_fields or list(DEFAULT_INPUT_FIELDS)
     if args.train_split:
         if not args.split_manifest:
             raise ValueError("--train-split requires --split-manifest")
@@ -424,11 +425,17 @@ def _write_promoted_evaluator(
     expert_examples: list[dict],
     source_ids: list[str],
 ) -> int:
+    if args.input_fields and args.kind == "llm_judge":
+        for example in expert_examples:
+            for field in fields:
+                if example["input"].get(field) is None:
+                    raise ValueError(f"Expert example missing selected evaluator field: {field}")
     evaluator = build_evaluator_definition(
         args.failure_mode,
         taxonomy[args.failure_mode],
         kind=args.kind,
         input_fields=fields,
+        input_binding="columns" if args.input_fields else "roles",
         pass_definition=args.pass_definition,
         rule_pattern=args.pattern,
         source_annotation_ids=source_ids,
@@ -1382,7 +1389,7 @@ def build_parser() -> argparse.ArgumentParser:
     promote_parser.add_argument("workspace", type=Path, help="Vectory review workspace.")
     promote_parser.add_argument("failure_mode", help="Exact accepted taxonomy name.")
     promote_parser.add_argument("--kind", choices=["llm_judge", "regex", "contains"], default="llm_judge")
-    promote_parser.add_argument("--input-fields", nargs="+", help="Fields supplied to the evaluator.")
+    promote_parser.add_argument("--input-fields", nargs="+", help="Exact dataset column names. Each selected judge example must supply these fields.")
     promote_parser.add_argument("--pass-definition", help="Explicit definition of a passing result.")
     promote_parser.add_argument("--pattern", help="Required pattern for regex or contains evaluators.")
     promote_parser.add_argument(
@@ -1682,6 +1689,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rag_parser.set_defaults(func=run_rag_metrics)
 
+    trace_import.register(subparsers)
     trace_check.register(subparsers)
     interpret.register(subparsers)
 

@@ -885,15 +885,14 @@ else:  # Taxonomy Dashboard
                 key="promote_evaluator_kind",
             )
         with promote_col2:
-            default_fields = [
-                value
-                for value in (mapping.input_col, mapping.output_col, mapping.expected_col)
-                if value in df.columns
-            ]
+            from components.eval_workflow.promotion import complete_fields
+            default_fields = complete_fields(
+                df, (mapping.input_col, mapping.output_col, mapping.expected_col, "trace", "events")
+            )
             promoted_fields = st.multiselect(
                 "Evaluator input fields",
                 list(df.columns),
-                default=default_fields or list(df.columns[: min(3, len(df.columns))]),
+                default=default_fields,
                 key="promote_input_fields",
             )
             pass_definition = st.text_area(
@@ -916,7 +915,15 @@ else:  # Taxonomy Dashboard
             help="Pervasive errors should be fixed and re-reviewed before investing in judge automation.",
         )
 
-        if st.button("Create draft evaluator", type="primary", disabled=not errors_reviewed):
+        missing_fields = []
+        if evaluator_kind == "llm_judge":
+            complete = complete_fields(df, promoted_fields)
+            missing_fields = [field for field in promoted_fields if field not in complete]
+            if missing_fields:
+                st.warning("Missing evidence on some rows. Deselect these fields or complete the dataset: "
+                           + ", ".join(missing_fields))
+        if st.button("Create draft evaluator", type="primary",
+                     disabled=not errors_reviewed or not promoted_fields or bool(missing_fields)):
             try:
                 failure_examples = []
                 pass_examples = []

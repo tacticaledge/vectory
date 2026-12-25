@@ -38,6 +38,13 @@ The Python package includes a CLI and a local Streamlit interface. Run `vectory 
 
 [Compare two refund traces](docs/trace_analytics.md), inspect approvals at dispatch time and save regression cases. Run `vectory trace-check traces.jsonl --out report.json` to check a trusted event export locally.
 
+Already instrumented with the [OpenTelemetry GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/)? Convert an OTLP JSON span export into reviewable trace records offline, keeping span nesting, tool call arguments and results, and leaving unreported token usage unknown instead of zero:
+
+```bash
+vectory trace-import otlp-spans.json --out traces.jsonl
+vectory discover traces.jsonl --workspace eval-review
+```
+
 ## Quick Start
 
 ```bash
@@ -347,6 +354,7 @@ Navigate to the **📊 Dataset** page and upload your evaluation data:
 - **JSON/JSONL**: Arrays of objects with input/output/expected fields
 - **CSV**: Tabular data with headers
 - **PDF**: Extracted to markdown (optimized for LLM consumption)
+- **OpenTelemetry spans**: OTLP JSON and JSONL exports with GenAI attributes are converted to one reviewable trace per row, the same conversion `vectory trace-import` runs ([details](docs/trace_analytics.md))
 
 The app will automatically detect column roles, or you can map them manually.
 
@@ -591,6 +599,7 @@ vectory/
 │   ├── document_loader.py   # File loading utilities
 │   ├── error_discovery.py   # AI-assisted taxonomy helpers
 │   ├── intervals.py         # Clustered bootstrap, Wilson, and exact binomial intervals
+│   ├── otel_traces.py       # OpenTelemetry GenAI span import
 │   ├── ui.py                # Animated UI components
 │   ├── mteb_evaluator.py    # Embedding evaluation
 │   └── evaluators/          # Evaluation implementations

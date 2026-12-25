@@ -54,21 +54,46 @@ def _get_pil():
 # JSON/CSV Loading (Simple, no reinvention needed)
 # ============================================================================
 
+def _is_otlp(data) -> bool:
+    """True for an OTLP span export, whether it is one payload or one per JSONL line.
+
+    Every payload has to hold spans. A file that mixes span payloads with ordinary
+    records is rejected rather than converted, because converting it would drop the
+    ordinary rows without saying so. The CLI importer applies the same rule.
+    """
+    from .otel_traces import check_span_payloads
+
+    return check_span_payloads(data if isinstance(data, list) else [data])
+
+
+def _load_otlp(data) -> pd.DataFrame:
+    """An OTLP span export becomes one row per trace, not one row per payload."""
+    from .otel_traces import convert_otel_spans
+
+    records = convert_otel_spans(data)
+    if not records:
+        raise ValueError("OTLP export contains no spans with gen_ai attributes")
+    return pd.DataFrame(records)
+
+
 def load_json(content: bytes) -> pd.DataFrame:
     """Load JSON or JSONL into DataFrame."""
-    text = content.decode("utf-8")
+    text = content.decode("utf-8-sig")
 
     # Try JSONL first (one object per line)
     lines = text.strip().split("\n")
     if len(lines) > 1:
         try:
             records = [json.loads(line) for line in lines if line.strip()]
-            return pd.DataFrame(records)
         except json.JSONDecodeError:
             pass
+        else:
+            return _load_otlp(records) if _is_otlp(records) else pd.DataFrame(records)
 
     # Regular JSON
     data = json.loads(text)
+    if _is_otlp(data):
+        return _load_otlp(data)
     if isinstance(data, list):
         return pd.DataFrame(data)
     elif isinstance(data, dict):
