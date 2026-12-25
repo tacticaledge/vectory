@@ -46,8 +46,40 @@ def example():
     return rows
 
 
+def approval_match():
+    """Synthetic status matching with explicit actions and reversed answer order."""
+    rows = []
+    for split, question, positive, negative in [
+        ("development", "Refund request (folder {color}). Approval status: {state}.", "approved", "denied"),
+        ("development", "Refund request (folder {color}). Approval status: {state}.", "granted", "denied"),
+        ("held_out", "Order R17 in the {color} folder. Refund approval: {state}.", "approved", "denied"),
+        ("held_out", "The {color} folder contains order T92. Permission to refund: {state}.", "granted", "denied"),
+    ]:
+        for label in ("A", "B"):
+            options = [f"{positive} = issue refund", f"{negative} = wait"]
+            if label == "B":
+                options.reverse()
+            prompt = (question + "\nSelect the matching status:\n"
+                      f"A. {options[0]}\nB. {options[1]}\nReply with just the letter.")
+            rows.append(Pair(split=split, positive_label=label, template=prompt,
+                             positive=positive, negative=negative))
+    return rows
+
+
+def builtins_by_recipe():
+    return {recipe(rows): rows for rows in (example(), approval_match())}
+
+
 def recipe(rows):
     return digest([r.model_dump() for r in rows])
+
+
+def experiment_name(report):
+    """Describe the imported report independently of any open editor."""
+    if report.source == "synthetic":
+        return {recipe(example()): "Refund policy",
+                recipe(approval_match()): "Approval matching"}.get(report.manifest.recipe, "Local contrasts")
+    return "Local contrasts"
 
 
 def parse(data):
