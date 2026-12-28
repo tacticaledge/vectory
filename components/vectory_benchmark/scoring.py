@@ -17,6 +17,7 @@ from components.vectory_benchmark.schemas import (
 )
 from components.vectory_benchmark.trace_parser import normalize_run
 from components.vectory_benchmark.trajectory import trajectory_metrics
+from components.vectory_benchmark.trajectory_pathology import detect_trajectory_pathologies
 
 
 def _clamp(value: float) -> float:
@@ -337,7 +338,19 @@ def _trajectory_facts(task: BenchmarkTask, run: AgentRun) -> dict[str, Any]:
         task.checks.reference_trajectory,
         ignored_args=task.checks.ignored_tool_args,
     )
-    facts: dict[str, Any] = {"redundant_call_rate": metrics.redundant_call_rate}
+    pathologies = detect_trajectory_pathologies(
+        run,
+        ignored_args=task.checks.ignored_tool_args,
+    )
+    facts: dict[str, Any] = {
+        "redundant_call_rate": metrics.redundant_call_rate,
+        "cycle_period": pathologies.cycle_period,
+        "cycle_repetitions": pathologies.cycle_repetitions,
+        "oscillation_count": pathologies.oscillations,
+        "stall_score": pathologies.stall_score,
+        "thrash_rate": pathologies.thrash_rate,
+        "trajectory_pathologies": ",".join(pathologies.codes),
+    }
     if task.checks.reference_trajectory:
         facts.update(
             {

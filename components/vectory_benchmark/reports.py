@@ -35,9 +35,16 @@ SEVERITY_ORDER = {
 
 
 # Trajectory diagnostics exported with every run row. Reference-based columns stay
-# empty for tasks without a reference trajectory so the CSV header is stable.
+# empty for tasks without a reference trajectory so the CSV header is stable. The
+# loop, oscillation, stall, and thrash columns need no reference.
 TRAJECTORY_FACT_KEYS = (
     "redundant_call_rate",
+    "cycle_period",
+    "cycle_repetitions",
+    "oscillation_count",
+    "stall_score",
+    "thrash_rate",
+    "trajectory_pathologies",
     "trajectory_exact_match",
     "trajectory_in_order_recall",
     "trajectory_any_order_recall",

@@ -388,6 +388,7 @@ Choose your evaluation method:
 - Score submitted runs against a built-in agent reliability manifest
 - Review pathologies such as premature planning, retrieval thrashing, ignored evidence, approval bypass, open proof obligations, failed checkers, and placeholder proofs
 - Compare the observed tool-call trajectory against a task's reference trajectory with exact-match, in-order recall, any-order recall, precision, and redundant-call rate
+- Detect stuck runs without a reference: exact tool-call cycles, A-B-A-B oscillation, no-progress stalls over repeated observations, and argument thrash
 - Test policy proof traces where final claims must connect to policy rules, source references, proof obligations, and checker results
 - Read Pass@1 with a 95% confidence interval that clusters repeated runs of one task
 - Export run scores, leaderboard summaries, benchmark cards, claim-evidence tables, checkpoint timelines, and static HTML report bundles
@@ -450,6 +451,17 @@ metrics.in_order_recall, metrics.redundant_call_rate
 ```
 
 Arguments are compared as key-sorted JSON, so key order and whitespace never change a result, and the per-tool ignore list drops volatile fields such as timestamps. See [docs/vectory_benchmark.md](docs/vectory_benchmark.md) for the definitions and the empty-trajectory convention.
+
+A redundant-call rate says how much work repeated, not how the run got stuck. Every scored run also reports loop, oscillation, and stall detection over its tool-call sequence, with no reference trajectory needed: `cycle_period` and `cycle_repetitions` for the smallest block that repeats back to back, `oscillation_count` for A-B-A-B windows over canonical `(tool, arguments)` pairs, `stall_score` for consecutive observations that carried no new information, `thrash_rate` for calls that repeat an identical earlier call, and `trajectory_pathologies` for the codes a run triggered:
+
+```python
+from components.vectory_benchmark import PathologyThresholds, detect_trajectory_pathologies
+
+report = detect_trajectory_pathologies(run, thresholds=PathologyThresholds(max_thrash_rate=0.1))
+report.cycle_period, report.cycle_repetitions, report.stall_score, report.codes
+```
+
+Every verdict flips when its count or rate goes strictly past its threshold, so a run sitting exactly on a threshold is not flagged. See [docs/vectory_benchmark.md](docs/vectory_benchmark.md) for the counts and the default thresholds.
 
 Submit several runs of the same `task_id` to get reliability metrics. The leaderboard, the app, and the report bundle then add the unbiased `pass@k` (at least one success in `k` tries) and `pass^k` (success on every one of `k` tries) estimators per task and overall, alongside the existing `pass_at_1` and `robust_pass_at_5` columns. See [docs/vectory_benchmark.md](docs/vectory_benchmark.md) for the formulas and how `k` is chosen.
 

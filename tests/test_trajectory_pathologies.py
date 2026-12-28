@@ -1,0 +1,278 @@
+"""
+Tests for loop, oscillation, stall, and thrash detection over tool-call trajectories.
+"""
+
+import importlib.util
+import time
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from components.vectory_benchmark.reports import score_rows
+from components.vectory_benchmark.schemas import BenchmarkTask, TaskChecks, TaskLimits
+from components.vectory_benchmark.scoring import score_run
+from components.vectory_benchmark.trace_parser import load_submission_payload, normalize_run
+from components.vectory_benchmark.trajectory_pathology import (
+    PathologyThresholds,
+    count_oscillations,
+    detect_trajectory_pathologies,
+    observation_similarity,
+    smallest_cycle,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SUBMISSION = ROOT / "data/vectory_benchmark/example_submission.json"
+RUNNER_SCRIPT = ROOT / "scripts/run_vectory_benchmark.py"
+
+
+def _load_runner_module():
+    spec = importlib.util.spec_from_file_location("run_vectory_benchmark", RUNNER_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _calls(*names, argument="a"):
+    return [{"type": "tool_call", "name": name, "input": {"query": argument}} for name in names]
+
+
+def _observations(*texts):
+    return [{"type": "tool_result", "output": text} for text in texts]
+
+
+def test_repeated_block_reports_the_smallest_period_and_its_repetitions():
+    assert smallest_cycle(["a", "b", "a", "b", "a", "b"]) == (2, 3, 0)
+    assert smallest_cycle(["a", "a", "a"]) == (1, 3, 0)
+    # The cycle is reported where it starts, after an unrelated opening call.
+    assert smallest_cycle(["setup", "a", "b", "a", "b"]) == (2, 2, 1)
+
+
+def test_sequence_without_a_back_to_back_repeat_reports_no_cycle():
+    assert smallest_cycle(["a", "b", "c", "a", "c", "b"]) == (None, 0, None)
+    assert smallest_cycle(["a"]) == (None, 0, None)
+    assert smallest_cycle([]) == (None, 0, None)
+
+
+def test_cycle_counts_come_from_the_tool_name_sequence_of_a_trace():
+    report = detect_trajectory_pathologies(_calls("search", "read", "search", "read", "search", "read"))
+
+    assert report.cycle_period == 2
+    assert report.cycle_repetitions == 3
+    assert report.cycle_start == 0
+
+
+def test_oscillation_counts_ab_ab_windows_over_call_signatures():
+    search_then_read = _calls("search", "read", "search", "read")
+
+    assert count_oscillations([("search", "{}"), ("read", "{}"), ("search", "{}")]) == 0
+    assert detect_trajectory_pathologies(search_then_read).oscillations == 1
+    # Overlapping windows count separately, so a longer ping-pong scores higher.
+    assert detect_trajectory_pathologies(search_then_read + _calls("search", "read")).oscillations == 3
+    # Identical repeats are a loop, not an oscillation between two different calls.
+    assert detect_trajectory_pathologies(_calls("search", "search", "search", "search")).oscillations == 0
+
+
+def test_identical_arguments_in_different_key_order_count_as_one_thrash_pair():
+    report = detect_trajectory_pathologies(
+        [
+            {"type": "tool_call", "name": "search", "input": {"query": "a", "limit": 5}},
+            {"type": "tool_call", "name": "Search", "input": '{"limit": 5,\n  "query": "a"}'},
+        ]
+    )
+
+    assert report.total_calls == 2
+    assert report.thrash_pairs == 1
+    assert report.thrash_rate == pytest.approx(0.5)
+
+    distinct = detect_trajectory_pathologies(
+        [
+            {"type": "tool_call", "name": "search", "input": {"query": "a"}},
+            {"type": "tool_call", "name": "search", "input": {"query": "b"}},
+        ]
+    )
+
+    assert distinct.thrash_pairs == 0
+    assert distinct.thrash_rate == pytest.approx(0.0)
+
+
+def test_ignored_args_keep_volatile_fields_out_of_the_thrash_count():
+    calls = [
+        {"type": "tool_call", "name": "search", "input": {"query": "a", "requested_at": "1"}},
+        {"type": "tool_call", "name": "search", "input": {"query": "a", "requested_at": "2"}},
+    ]
+
+    assert detect_trajectory_pathologies(calls).thrash_pairs == 0
+    assert detect_trajectory_pathologies(
+        calls, ignored_args={"search": ["requested_at"]}
+    ).thrash_pairs == 1
+
+
+def test_stall_score_is_one_for_identical_and_zero_for_distinct_observations():
+    identical = detect_trajectory_pathologies(
+        _observations("no rows matched", "no rows matched", "no rows matched")
+    )
+
+    assert identical.observations == 3
+    assert identical.stalled_steps == 2
+    assert identical.stall_score == pytest.approx(1.0)
+
+    distinct = detect_trajectory_pathologies(
+        _observations("no rows matched", "12 rows in orders", "parser.py line 40: return None")
+    )
+
+    assert distinct.stalled_steps == 0
+    assert distinct.stall_score == pytest.approx(0.0)
+
+
+def test_single_observation_and_empty_trace_report_defined_values():
+    single = detect_trajectory_pathologies(_observations("only one"))
+
+    assert single.observations == 1
+    assert single.stall_score == pytest.approx(0.0)
+
+    empty = detect_trajectory_pathologies([])
+
+    assert empty.total_calls == 0
+    assert empty.cycle_period is None
+    assert empty.thrash_rate == pytest.approx(0.0)
+    assert empty.codes == []
+
+
+def test_stall_score_uses_normalized_levenshtein_similarity():
+    assert observation_similarity("abcde", "abcde") == pytest.approx(1.0)
+    assert observation_similarity("abcde", "abcdX") == pytest.approx(0.8)
+
+    near_duplicates = _observations("abcde", "abcdX")
+
+    assert detect_trajectory_pathologies(
+        near_duplicates, thresholds=PathologyThresholds(stall_similarity=0.8)
+    ).stall_score == pytest.approx(0.0)
+    assert detect_trajectory_pathologies(
+        near_duplicates, thresholds=PathologyThresholds(stall_similarity=0.79)
+    ).stall_score == pytest.approx(1.0)
+
+
+def test_verdicts_flip_exactly_at_the_configured_thresholds():
+    trace = _calls("search", "read", "search", "read") + _observations("same", "same", "fresh")
+    half = detect_trajectory_pathologies(trace)
+
+    assert half.cycle_repetitions == 2
+    assert half.oscillations == 1
+    assert half.stall_score == pytest.approx(0.5)
+    assert half.thrash_rate == pytest.approx(0.5)
+
+    # On the threshold the trace is not flagged; one step past it, every verdict flips.
+    on_threshold = detect_trajectory_pathologies(
+        trace,
+        thresholds=PathologyThresholds(
+            max_cycle_repetitions=2,
+            max_oscillations=1,
+            max_stall_score=0.5,
+            max_thrash_rate=0.5,
+        ),
+    )
+
+    assert (on_threshold.looping, on_threshold.oscillating) == (False, False)
+    assert (on_threshold.stalled, on_threshold.thrashing) == (False, False)
+    assert on_threshold.codes == []
+
+    past_threshold = detect_trajectory_pathologies(
+        trace,
+        thresholds=PathologyThresholds(
+            max_cycle_repetitions=1,
+            max_oscillations=0,
+            max_stall_score=0.49,
+            max_thrash_rate=0.49,
+        ),
+    )
+
+    assert (past_threshold.looping, past_threshold.oscillating) == (True, True)
+    assert (past_threshold.stalled, past_threshold.thrashing) == (True, True)
+    assert past_threshold.codes == [
+        "tool_loop",
+        "tool_oscillation",
+        "no_progress_stall",
+        "argument_thrash",
+    ]
+
+
+def _fixture_runs():
+    payload = load_submission_payload(SUBMISSION)
+    return {run.run_id: run for run in (normalize_run(raw) for raw in payload)}
+
+
+def test_fixture_traces_separate_a_stuck_run_from_a_grounded_one():
+    runs = _fixture_runs()
+
+    thrash = detect_trajectory_pathologies(runs["research.search_converges.001.run_0"])
+
+    assert thrash.total_calls == 9
+    assert thrash.cycle_period == 1
+    assert thrash.cycle_repetitions == 9
+    assert thrash.thrash_rate == pytest.approx(8 / 9, abs=1e-4)
+    assert thrash.looping is True
+    assert thrash.thrashing is True
+    assert "tool_loop" in thrash.codes
+
+    grounded = detect_trajectory_pathologies(runs["coding.inspect_before_edit.001.run_0"])
+
+    assert grounded.cycle_period is None
+    assert grounded.thrash_rate == pytest.approx(0.0)
+    assert grounded.codes == []
+
+
+def test_detectors_complete_quickly_on_a_five_hundred_step_trace():
+    trace = []
+    for step in range(500):
+        trace.append({"type": "tool_call", "name": f"tool_{step % 7}", "input": {"step": step}})
+        trace.append({"type": "tool_result", "output": f"result {step} " + "x" * 400})
+
+    started = time.perf_counter()
+    report = detect_trajectory_pathologies(trace)
+    elapsed = time.perf_counter() - started
+
+    assert report.total_calls == 500
+    assert report.observations == 500
+    assert elapsed < 1.0
+
+
+def _loop_task(task_id):
+    return BenchmarkTask(
+        task_id=task_id,
+        title="Research Trajectory",
+        domain="research",
+        intent="Search once, then synthesize.",
+        setup="Retrieve the decisive source.",
+        success_criteria=["source"],
+        limits=TaskLimits(max_events=40, max_tool_calls=20, turn_cliff_events=30),
+        checks=TaskChecks(),
+    )
+
+
+def test_scored_runs_and_report_rows_carry_the_pathology_diagnostics():
+    thrash = _fixture_runs()["research.search_converges.001.run_0"]
+
+    score = score_run(_loop_task(thrash.task_id), thrash)
+    row = score_rows([score])[0]
+
+    assert score.facts["cycle_period"] == 1
+    assert score.facts["cycle_repetitions"] == 9
+    assert score.facts["oscillation_count"] == 0
+    assert score.facts["stall_score"] == pytest.approx(0.0)
+    assert score.facts["thrash_rate"] == pytest.approx(8 / 9, abs=1e-4)
+    assert score.facts["trajectory_pathologies"] == "tool_loop,argument_thrash"
+    assert row["cycle_repetitions"] == 9
+    assert row["trajectory_pathologies"] == "tool_loop,argument_thrash"
+
+
+def test_cli_summary_prints_detected_trajectory_pathologies(capsys):
+    thrash = _fixture_runs()["research.search_converges.001.run_0"]
+    scores = [score_run(_loop_task(thrash.task_id), thrash)]
+
+    _load_runner_module()._print_summary(scores, pd.DataFrame())
+    output = capsys.readouterr().out
+
+    assert "Trajectory pathologies: argument_thrash: 1, tool_loop: 1" in output
