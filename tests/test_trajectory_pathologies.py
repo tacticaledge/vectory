@@ -215,13 +215,14 @@ def test_a_result_whose_text_payload_is_null_is_not_an_observation():
     assert report.stalled is False
 
 
-def test_a_serialized_event_keeps_a_missing_result_missing_when_unset_stays_unset():
-    # Callers that serialize events themselves have to keep an absent text field absent,
-    # which is what the documented `exclude_unset=True` round trip preserves.
+def test_an_ordinary_serialization_round_trip_keeps_a_missing_result_missing():
+    # A plain `model_dump()` writes the empty default for a text field nobody set, so a
+    # missing result must not turn into an explicitly empty one just by being serialized.
     missing = normalize_event({"type": "tool_result", "name": "search"})
-    restored = TraceEvent(**missing.model_dump(exclude_unset=True))
+    restored = TraceEvent(**missing.model_dump())
 
     assert observation_trail([restored, restored]) == []
+    assert detect_trajectory_pathologies([restored, restored]).stall_score == pytest.approx(0.0)
     assert detect_trajectory_pathologies([restored, restored]).stalled is False
 
 
@@ -252,25 +253,27 @@ def test_an_explicitly_empty_result_still_counts_as_an_observation():
     assert observation_trail(mixed) == ["rows", "rows"]
 
 
-def test_an_empty_result_counts_the_same_whether_it_arrived_as_output_or_content():
+def test_a_result_counts_the_same_whether_it_arrived_as_output_or_content():
     # Exporters that report results as text must not score differently from the ones that
     # report them as structured output.
-    as_content = [{"type": "tool_result", "name": "search", "content": ""} for _ in range(3)]
-
-    assert observation_trail(as_content) == ["", "", ""]
-
+    as_content = [{"type": "tool_result", "name": "search", "content": "no rows"} for _ in range(3)]
     report = detect_trajectory_pathologies(as_content)
 
+    assert observation_trail(as_content) == ["no rows"] * 3
     assert report.observations == 3
     assert report.stall_score == pytest.approx(1.0)
     assert report.stalled is True
-    as_output = detect_trajectory_pathologies(_observations("", "", ""))
-    assert report.stall_score == as_output.stall_score
+    assert report.stall_score == detect_trajectory_pathologies(
+        _observations("no rows", "no rows", "no rows")
+    ).stall_score
 
-    # An error event reporting nothing in its text payload is an observation too, while a
-    # result that supplied no payload at all stays out of the trail.
-    assert observation_trail([{"type": "error", "content": ""}]) == [""]
+    # An empty text field is the same as an absent one, since nothing tells the two apart
+    # once an event has been serialized, so neither reads as a recorded result.
+    assert observation_trail([{"type": "tool_result", "name": "search", "content": ""}]) == []
+    assert observation_trail([{"type": "error", "content": ""}]) == []
     assert observation_trail([{"type": "tool_result", "name": "search"}]) == []
+    # A result that came back explicitly empty as output is still an observation.
+    assert observation_trail([{"type": "tool_result", "output": ""}]) == [""]
 
 
 def test_verdicts_compare_the_exact_rate_rather_than_the_rounded_one():
@@ -349,6 +352,39 @@ def test_results_sharing_both_ends_but_differing_in_the_middle_are_not_a_stall()
     assert report.stalled is False
 
 
+def test_a_payload_that_grew_past_the_compare_window_is_not_a_stall():
+    # Both differing regions run past the compare window and their sampled ends differ in
+    # two characters, but the second payload is three times as long. Growth that large is
+    # progress, however little the ends changed.
+    first = "A" + "m" * 10_000 + "Z"
+    second = "B" + "m" * 30_000 + "Y"
+
+    assert min(len(first), len(second)) > OBSERVATION_COMPARE_CHARS
+    assert observation_similarity(first, second) < 0.5
+
+    report = detect_trajectory_pathologies(_observations(first, second))
+
+    assert report.stall_score == pytest.approx(0.0)
+    assert report.stalled is False
+
+
+def test_results_differing_only_at_both_ends_of_a_shared_middle_are_a_stall():
+    # Changes at both ends leave no shared prefix or suffix to strip, so the whole
+    # payload is the differing region. The sampled ends hold every edit there is, and
+    # 500 edits over 10,500 characters carried no new information.
+    middle = "m" * 10_000
+    first = "A" * 250 + middle + "B" * 250
+    second = "C" * 250 + middle + "D" * 250
+
+    assert observation_similarity(first, second) == pytest.approx(1 - 500 / 10_500)
+    assert observation_similarity(first, second) > 0.95
+
+    report = detect_trajectory_pathologies(_observations(first, second))
+
+    assert report.stall_score == pytest.approx(1.0)
+    assert report.stalled is True
+
+
 def test_a_single_edit_in_a_long_payload_still_reads_as_no_progress():
     # The other side of the same comparison: a payload that changed in one character
     # carried no new information and must stay a stalled step.
@@ -397,6 +433,17 @@ def test_comparing_two_large_payloads_stays_bounded():
     elapsed = time.perf_counter() - started
 
     assert similarity > 0.95
+    assert elapsed < 0.5
+
+    # Payloads that differ at both ends share no ends to skip, so they take the sampled
+    # path, which has to stay bounded too.
+    grown_first, grown_second = "A" + "m" * 300_000 + "Z", "B" + "m" * 900_000 + "Y"
+
+    started = time.perf_counter()
+    grown_similarity = observation_similarity(grown_first, grown_second)
+    elapsed = time.perf_counter() - started
+
+    assert grown_similarity < 0.95
     assert elapsed < 0.5
 
 

@@ -136,25 +136,23 @@ def _stringify(value: Any) -> str:
 def _observation_text(event: TraceEvent) -> str | None:
     """Text of one observation, or `None` when the event carried no result at all.
 
-    An explicitly empty result is an observation, whether it arrived as `output` or as
-    `content`: a tool that keeps returning nothing is exactly the no-progress case the
-    stall score is meant to catch. An event carrying no payload at all is a different
-    thing, an observation nobody recorded, so it is skipped instead of counting as one
-    more empty result: a call event without any output is the agent's request rather than
-    what came back, and a result event without any output or content says nothing about
-    whether the run made progress. Normalization leaves `content` unset when no text
-    payload was supplied, which is what separates the two cases here, so a caller that
-    serializes events itself has to keep an absent text field absent, as
-    `model_dump(exclude_unset=True)` does, for a missing result to stay missing.
+    An explicitly empty result is an observation: a tool that keeps returning nothing is
+    exactly the no-progress case the stall score is meant to catch, and an empty `output`
+    records that. An event carrying no payload at all is a different thing, an
+    observation nobody recorded, so it is skipped instead of counting as one more empty
+    result: a call event without any output is the agent's request rather than what came
+    back, and a result event with no payload says nothing about whether the run made
+    progress. An empty `content` is read as no text payload rather than as an empty
+    result, because `content` defaults to the empty string and so an absent text field
+    cannot be told from an empty one once an event has been through an ordinary
+    `model_dump()`; a diagnostic must not depend on how a trace was serialized.
     """
     if event.output is not None:
         return _stringify(event.output)
     if event.type == EventType.TOOL_CALL:
         # Exporters that attach the result to the call instead of emitting a result event.
         return None
-    if "content" in event.model_fields_set:
-        return event.content
-    return None
+    return event.content or None
 
 
 def observation_trail(source: TrajectorySource) -> list[str]:
@@ -226,17 +224,42 @@ def _compare_window(text: str) -> str:
     return text[:half] + text[-half:]
 
 
+def _sampled_core_distance(core_first: str, core_second: str) -> float:
+    """Edit distance between two differing cores too long to compare whole.
+
+    Both ends of the cores are measured, each within the window budget. When the
+    unmeasured middles are byte-identical the measured ends already hold every edit
+    there is, so their distance is the answer: payloads that differ only where they were
+    sampled are not reported as more distant than they are. Otherwise the edit rate over
+    the sampled window is projected across the rest of the core, floored at the
+    difference in core lengths, since an edit distance is never smaller than that
+    difference and a payload that grew by thousands of characters must not read as
+    unchanged on the strength of two matching ends.
+    """
+
+    half = OBSERVATION_COMPARE_CHARS // 2
+    if core_first[half:-half] == core_second[half:-half]:
+        return float(
+            levenshtein_distance(core_first[:half], core_second[:half])
+            + levenshtein_distance(core_first[-half:], core_second[-half:])
+        )
+    left, right = _compare_window(core_first), _compare_window(core_second)
+    projected = levenshtein_distance(left, right) * max(len(core_first), len(core_second))
+    projected /= max(len(left), len(right))
+    return max(projected, float(abs(len(core_first) - len(core_second))))
+
+
 def observation_similarity(first: str, second: str) -> float:
     """Normalized Levenshtein similarity of two observations, `1.0` when identical.
 
     Only the region where the payloads differ is measured, which leaves the edit distance
     the same as one over the whole payloads while bounding the work: a shared header or
     footer is skipped by comparing whole slices rather than characters, and so cannot
-    hide a change between them. When that differing region is itself longer than
-    `OBSERVATION_COMPARE_CHARS`, the edit rate measured over a window of it is projected
-    across the rest, so a sampled comparison never reports a changing payload as
-    unchanged. The result is normalized by the full payload length either way, so a
-    single edit in a long result still reads as no progress.
+    hide a change between them. A differing region longer than `OBSERVATION_COMPARE_CHARS`
+    is sampled at both ends instead, as :func:`_sampled_core_distance` describes, so
+    neither a change that fell outside the sample nor a payload that grew can read as
+    unchanged. The result is normalized by the full payload length either way, so a single
+    edit in a long result still reads as no progress.
 
     Without python-Levenshtein only byte-identical observations are comparable, so
     everything else is reported as fully distinct rather than guessed at.
@@ -247,12 +270,10 @@ def observation_similarity(first: str, second: str) -> float:
     if levenshtein_distance is None:
         return 0.0
     core_first, core_second = _differing_cores(first, second)
-    core_length = max(len(core_first), len(core_second))
-    left, right = _compare_window(core_first), _compare_window(core_second)
-    sampled = max(len(left), len(right))
-    distance: float = levenshtein_distance(left, right)
-    if sampled < core_length:
-        distance = distance * core_length / sampled
+    if max(len(core_first), len(core_second)) <= OBSERVATION_COMPARE_CHARS:
+        distance: float = levenshtein_distance(core_first, core_second)
+    else:
+        distance = _sampled_core_distance(core_first, core_second)
     longest = max(len(first), len(second))
     # Divided once rather than subtracted from one, so a pair sitting exactly on a
     # threshold, such as seven edits over ten characters against `0.3`, is not pushed

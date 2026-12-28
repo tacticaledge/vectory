@@ -51,14 +51,7 @@ def load_submission_payload(source: str | Path | bytes) -> list[dict[str, Any]]:
 
 
 def normalize_event(raw: dict[str, Any] | TraceEvent) -> TraceEvent:
-    """Normalize common trajectory shapes into a TraceEvent.
-
-    An event that supplied no text payload at all leaves `content` unset rather than
-    assigning it the empty default, so callers can tell an explicitly empty payload from
-    a missing one through `model_fields_set`. A null text field is no payload rather than
-    an empty one, so `{"content": null}` leaves `content` unset while `{"content": ""}`
-    sets it.
-    """
+    """Normalize common trajectory shapes into a TraceEvent."""
     if isinstance(raw, TraceEvent):
         return raw
 
@@ -66,7 +59,6 @@ def normalize_event(raw: dict[str, Any] | TraceEvent) -> TraceEvent:
     raw_type = str(event.get("type") or event.get("event_type") or "").lower()
     name = event.get("name") or event.get("tool_name") or event.get("command")
     content = event.get("content") or event.get("message") or event.get("text") or ""
-    has_content = any(event.get(key) is not None for key in ("content", "message", "text"))
 
     if not raw_type:
         if name or "input" in event or "arguments" in event:
@@ -110,6 +102,7 @@ def normalize_event(raw: dict[str, Any] | TraceEvent) -> TraceEvent:
     event_type = aliases.get(raw_type, EventType.MESSAGE)
     normalized = {
         "type": event_type,
+        "content": str(content),
         "name": name,
         "input": event.get("input", event.get("arguments")),
         "output": event.get("output", event.get("result")),
@@ -118,8 +111,6 @@ def normalize_event(raw: dict[str, Any] | TraceEvent) -> TraceEvent:
         "timestamp": event.get("timestamp"),
         "metadata": event.get("metadata") or {},
     }
-    if has_content:
-        normalized["content"] = str(content)
 
     return TraceEvent(**normalized)
 
