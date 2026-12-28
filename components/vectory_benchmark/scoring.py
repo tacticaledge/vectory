@@ -16,8 +16,11 @@ from components.vectory_benchmark.schemas import (
     ScoreBand,
 )
 from components.vectory_benchmark.trace_parser import normalize_run
-from components.vectory_benchmark.trajectory import trajectory_metrics
-from components.vectory_benchmark.trajectory_pathology import detect_trajectory_pathologies
+from components.vectory_benchmark.trajectory import metrics_from_calls, tool_call_trajectory
+from components.vectory_benchmark.trajectory_pathology import (
+    observation_trail,
+    pathologies_from_calls,
+)
 
 
 def _clamp(value: float) -> float:
@@ -333,15 +336,15 @@ def _proof_grounding_score(task: BenchmarkTask, run: AgentRun, pathology_codes: 
 
 def _trajectory_facts(task: BenchmarkTask, run: AgentRun) -> dict[str, Any]:
     """Report trajectory diagnostics; reference-based values need a configured reference."""
-    metrics = trajectory_metrics(
-        run,
-        task.checks.reference_trajectory,
-        ignored_args=task.checks.ignored_tool_args,
+    # The reference-based metrics and the reference-free pathologies read the same
+    # canonical calls, so the trace is canonicalized once and shared between them.
+    ignored_args = task.checks.ignored_tool_args
+    observed_calls = tool_call_trajectory(run, ignored_args=ignored_args)
+    metrics = metrics_from_calls(
+        observed_calls,
+        tool_call_trajectory(task.checks.reference_trajectory, ignored_args=ignored_args),
     )
-    pathologies = detect_trajectory_pathologies(
-        run,
-        ignored_args=task.checks.ignored_tool_args,
-    )
+    pathologies = pathologies_from_calls(observed_calls, observation_trail(run))
     facts: dict[str, Any] = {
         "redundant_call_rate": metrics.redundant_call_rate,
         "cycle_period": pathologies.cycle_period,

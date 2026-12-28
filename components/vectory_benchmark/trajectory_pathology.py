@@ -67,11 +67,12 @@ MIN_CYCLE_REPETITIONS = 2
 # trace length instead of growing with the square of it on very long traces.
 MAX_CYCLE_PERIOD = 50
 
-# Observations are compared over a bounded window of characters, which bounds the
-# edit-distance work on traces that return large payloads. The window covers the part
-# where the two payloads actually differ, so a long shared header or footer cannot hide
-# what the tool returned between them.
-OBSERVATION_COMPARE_CHARS = 500
+# Work budget for comparing one pair of observations, in edit-matrix cells: the length of
+# the longer differing region times the number of edits the comparison will consider. The
+# distance check is cutoff-aware, so this bounds the work on traces that return large
+# payloads while keeping every reported distance exact. A pair too far apart to measure
+# within the budget is reported as indeterminate rather than estimated from a sample.
+OBSERVATION_COMPARE_CELLS = 64_000_000
 
 PATHOLOGY_CODES = ("tool_loop", "tool_oscillation", "no_progress_stall", "argument_thrash")
 
@@ -207,7 +208,7 @@ def _differing_cores(first: str, second: str) -> tuple[str, str]:
 
     Dropping a shared prefix and a shared suffix leaves the edit distance between the two
     payloads unchanged, so this narrows the comparison to the region that actually
-    changed instead of spending the window budget on a repeated banner.
+    changed instead of spending the work budget on a repeated banner.
     """
 
     prefix = _shared_prefix(first, second)
@@ -215,38 +216,23 @@ def _differing_cores(first: str, second: str) -> tuple[str, str]:
     return first[prefix : len(first) - suffix], second[prefix : len(second) - suffix]
 
 
-def _compare_window(text: str) -> str:
-    """Bounded slice of a differing core: a short one whole, a long one head and tail."""
+def _bounded_core_distance(core_first: str, core_second: str) -> float | None:
+    """Exact edit distance between two differing cores, or `None` beyond the work budget.
 
-    if len(text) <= OBSERVATION_COMPARE_CHARS:
-        return text
-    half = OBSERVATION_COMPARE_CHARS // 2
-    return text[:half] + text[-half:]
-
-
-def _sampled_core_distance(core_first: str, core_second: str) -> float:
-    """Edit distance between two differing cores too long to compare whole.
-
-    Both ends of the cores are measured, each within the window budget. When the
-    unmeasured middles are byte-identical the measured ends already hold every edit
-    there is, so their distance is the answer: payloads that differ only where they were
-    sampled are not reported as more distant than they are. Otherwise the edit rate over
-    the sampled window is projected across the rest of the core, floored at the
-    difference in core lengths, since an edit distance is never smaller than that
-    difference and a payload that grew by thousands of characters must not read as
-    unchanged on the strength of two matching ends.
+    The distance is measured under a cutoff, which keeps the comparison banded and so
+    holds the work to `OBSERVATION_COMPARE_CELLS` however long the payloads are. A pair
+    whose distance runs past that cutoff never gets an exact figure, so it is reported as
+    indeterminate rather than estimated: the only thing known about it is that it is at
+    least the cutoff apart, which is already far too distant to read as a stall.
     """
 
-    half = OBSERVATION_COMPARE_CHARS // 2
-    if core_first[half:-half] == core_second[half:-half]:
-        return float(
-            levenshtein_distance(core_first[:half], core_second[:half])
-            + levenshtein_distance(core_first[-half:], core_second[-half:])
-        )
-    left, right = _compare_window(core_first), _compare_window(core_second)
-    projected = levenshtein_distance(left, right) * max(len(core_first), len(core_second))
-    projected /= max(len(left), len(right))
-    return max(projected, float(abs(len(core_first) - len(core_second))))
+    cutoff = OBSERVATION_COMPARE_CELLS // max(len(core_first), len(core_second), 1)
+    if cutoff < 1:
+        return None
+    distance = levenshtein_distance(core_first, core_second, score_cutoff=cutoff)
+    # Past the cutoff the library reports `cutoff + 1`, a lower bound rather than a
+    # distance, which must never be normalized into a similarity.
+    return None if distance > cutoff else float(distance)
 
 
 def observation_similarity(first: str, second: str) -> float:
@@ -255,11 +241,12 @@ def observation_similarity(first: str, second: str) -> float:
     Only the region where the payloads differ is measured, which leaves the edit distance
     the same as one over the whole payloads while bounding the work: a shared header or
     footer is skipped by comparing whole slices rather than characters, and so cannot
-    hide a change between them. A differing region longer than `OBSERVATION_COMPARE_CHARS`
-    is sampled at both ends instead, as :func:`_sampled_core_distance` describes, so
-    neither a change that fell outside the sample nor a payload that grew can read as
-    unchanged. The result is normalized by the full payload length either way, so a single
-    edit in a long result still reads as no progress.
+    hide a change between them. The distance over that region is always exact, measured
+    under the cutoff :func:`_bounded_core_distance` derives from the work budget, so no
+    sample of a long payload is ever extrapolated into a similarity: a pair too distant
+    to measure within the budget is reported as fully distinct instead. The result is
+    normalized by the full payload length, so a single edit in a long result still reads
+    as no progress.
 
     Without python-Levenshtein only byte-identical observations are comparable, so
     everything else is reported as fully distinct rather than guessed at.
@@ -269,11 +256,9 @@ def observation_similarity(first: str, second: str) -> float:
         return 1.0
     if levenshtein_distance is None:
         return 0.0
-    core_first, core_second = _differing_cores(first, second)
-    if max(len(core_first), len(core_second)) <= OBSERVATION_COMPARE_CHARS:
-        distance: float = levenshtein_distance(core_first, core_second)
-    else:
-        distance = _sampled_core_distance(core_first, core_second)
+    distance = _bounded_core_distance(*_differing_cores(first, second))
+    if distance is None:
+        return 0.0
     longest = max(len(first), len(second))
     # Divided once rather than subtracted from one, so a pair sitting exactly on a
     # threshold, such as seven edits over ten characters against `0.3`, is not pushed
@@ -361,13 +346,31 @@ def detect_trajectory_pathologies(
     exactly as it does for the reference-based trajectory metrics.
     """
 
-    limits = thresholds or PathologyThresholds()
     events = source if isinstance(source, AgentRun) else list(source)
-    calls = tool_call_trajectory(events, ignored_args=ignored_args)
+    return pathologies_from_calls(
+        tool_call_trajectory(events, ignored_args=ignored_args),
+        observation_trail(events),
+        thresholds=thresholds,
+    )
+
+
+def pathologies_from_calls(
+    calls: Sequence[ToolCall],
+    observations: Sequence[str],
+    *,
+    thresholds: PathologyThresholds | None = None,
+) -> TrajectoryPathologyReport:
+    """Detect pathologies from a canonical call sequence and its observation trail.
+
+    Callers that already built both, such as scoring a run that also reports the
+    reference-based trajectory metrics, share them here instead of canonicalizing the
+    same calls a second time.
+    """
+
+    limits = thresholds or PathologyThresholds()
     names = [tool for tool, _ in calls]
     period, repetitions, start = dominant_cycle(names)
     oscillations = count_oscillations(calls)
-    observations = observation_trail(events)
     stalled_steps, score = stall_score(observations, similarity=limits.stall_similarity)
     # The same canonical duplicate count the reference-based metrics report as
     # `redundant_call_rate`, read here as a pathology with a verdict attached.

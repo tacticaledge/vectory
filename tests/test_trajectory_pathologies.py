@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from components.vectory_benchmark import trajectory, trajectory_pathology
 from components.vectory_benchmark.reports import score_rows
 from components.vectory_benchmark.schemas import BenchmarkTask, TaskChecks, TaskLimits, TraceEvent
 from components.vectory_benchmark.scoring import score_run
@@ -19,7 +20,6 @@ from components.vectory_benchmark.trace_parser import (
 )
 from components.vectory_benchmark.trajectory_pathology import (
     MAX_CYCLE_PERIOD,
-    OBSERVATION_COMPARE_CHARS,
     PathologyThresholds,
     count_oscillations,
     detect_trajectory_pathologies,
@@ -320,13 +320,13 @@ def test_stall_score_uses_normalized_levenshtein_similarity():
 
 
 def test_results_sharing_a_long_header_but_differing_later_are_not_a_stall():
-    # Payloads longer than the compare window are read from both ends, so a repeated
-    # banner cannot hide what the tool actually returned after it.
+    # The shared banner is stripped before the comparison, so a repeated header cannot
+    # hide what the tool actually returned after it.
     header = "traceback (most recent call last):\n" * 40
     first, second = header + "a" * 400, header + "b" * 400
 
-    assert len(header) > OBSERVATION_COMPARE_CHARS
-    assert observation_similarity(first, second) < 1.0
+    assert len(header) > 400
+    assert observation_similarity(first, second) == pytest.approx(1 - 400 / len(first))
 
     report = detect_trajectory_pathologies(_observations(first, second))
 
@@ -343,8 +343,7 @@ def test_results_sharing_both_ends_but_differing_in_the_middle_are_not_a_stall()
     head, tail = "H" * 300, "T" * 300
     first, second = head + "a" * 400 + tail, head + "b" * 400 + tail
 
-    assert len(first) > OBSERVATION_COMPARE_CHARS
-    assert observation_similarity(first, second) < 1.0
+    assert observation_similarity(first, second) == pytest.approx(1 - 400 / len(first))
 
     report = detect_trajectory_pathologies(_observations(first, second))
 
@@ -352,14 +351,29 @@ def test_results_sharing_both_ends_but_differing_in_the_middle_are_not_a_stall()
     assert report.stalled is False
 
 
-def test_a_payload_that_grew_past_the_compare_window_is_not_a_stall():
-    # Both differing regions run past the compare window and their sampled ends differ in
-    # two characters, but the second payload is three times as long. Growth that large is
-    # progress, however little the ends changed.
+def test_a_payload_that_grew_well_past_the_other_is_not_a_stall():
+    # Only the outer characters differ, but the second payload is three times as long.
+    # Growth that large is progress, however little the ends changed.
     first = "A" + "m" * 10_000 + "Z"
     second = "B" + "m" * 30_000 + "Y"
 
-    assert min(len(first), len(second)) > OBSERVATION_COMPARE_CHARS
+    assert observation_similarity(first, second) < 0.5
+
+    report = detect_trajectory_pathologies(_observations(first, second))
+
+    assert report.stall_score == pytest.approx(0.0)
+    assert report.stalled is False
+
+
+def test_long_results_with_different_middles_are_not_a_stall():
+    # The ends differ in one character each while the middles differ throughout. Reading
+    # only the ends would project two edits across the payload and call this a stall, so
+    # the distance is measured over the whole differing region instead.
+    edge = "x" * 250
+    first = "A" + edge + "m" * 9_500 + edge + "Z"
+    second = "B" + edge + "n" * 9_500 + edge + "Y"
+
+    assert len(first) == len(second) == 10_002
     assert observation_similarity(first, second) < 0.5
 
     report = detect_trajectory_pathologies(_observations(first, second))
@@ -370,8 +384,8 @@ def test_a_payload_that_grew_past_the_compare_window_is_not_a_stall():
 
 def test_results_differing_only_at_both_ends_of_a_shared_middle_are_a_stall():
     # Changes at both ends leave no shared prefix or suffix to strip, so the whole
-    # payload is the differing region. The sampled ends hold every edit there is, and
-    # 500 edits over 10,500 characters carried no new information.
+    # payload is the differing region. Measured whole, that is 500 edits over 10,500
+    # characters, which carried no new information.
     middle = "m" * 10_000
     first = "A" * 250 + middle + "B" * 250
     second = "C" * 250 + middle + "D" * 250
@@ -435,8 +449,8 @@ def test_comparing_two_large_payloads_stays_bounded():
     assert similarity > 0.95
     assert elapsed < 0.5
 
-    # Payloads that differ at both ends share no ends to skip, so they take the sampled
-    # path, which has to stay bounded too.
+    # Payloads that differ at both ends share no ends to skip, so the whole payload is
+    # the differing region and the cutoff from the work budget has to bound it.
     grown_first, grown_second = "A" + "m" * 300_000 + "Z", "B" + "m" * 900_000 + "Y"
 
     started = time.perf_counter()
@@ -445,6 +459,18 @@ def test_comparing_two_large_payloads_stays_bounded():
 
     assert grown_similarity < 0.95
     assert elapsed < 0.5
+
+
+def test_a_region_too_large_for_the_work_budget_is_reported_as_distinct(monkeypatch):
+    # With a budget this small the comparison cannot afford a single edit, so the pair is
+    # indeterminate and reported as distinct rather than guessed at.
+    monkeypatch.setattr(trajectory_pathology, "OBSERVATION_COMPARE_CELLS", 4)
+
+    # Differing at both ends leaves all ten characters as the region to compare, which
+    # is wider than the patched budget allows even though only two characters changed.
+    assert observation_similarity("abcdefghij", "Xbcdefghiy") == 0.0
+    # Byte-identical payloads need no measurement at all, budget or no budget.
+    assert observation_similarity("abcdefghij", "abcdefghij") == pytest.approx(1.0)
 
 
 def test_a_similarity_sitting_exactly_on_the_threshold_is_not_a_stall():
@@ -588,6 +614,24 @@ def test_scored_runs_and_report_rows_carry_the_pathology_diagnostics():
     assert row["cycle_repetitions"] == 9
     assert row["cycle_start"] == 0
     assert row["trajectory_pathologies"] == "tool_loop,argument_thrash"
+
+
+def test_scoring_canonicalizes_the_observed_calls_once(monkeypatch):
+    # The reference-based metrics and the reference-free pathologies read one canonical
+    # sequence, so scoring a run must not rebuild the same calls per measurement.
+    thrash = _fixture_runs()["research.search_converges.001.run_0"]
+    canonicalized = []
+    original = trajectory.canonical_tool_call
+
+    def counting(name, arguments=None, **kwargs):
+        canonicalized.append(name)
+        return original(name, arguments, **kwargs)
+
+    monkeypatch.setattr(trajectory, "canonical_tool_call", counting)
+    score = score_run(_loop_task(thrash.task_id), thrash)
+
+    assert score.facts["cycle_repetitions"] == 9
+    assert len(canonicalized) == 9
 
 
 def test_cli_summary_prints_detected_trajectory_pathologies(capsys):

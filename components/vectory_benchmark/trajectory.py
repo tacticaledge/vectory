@@ -178,8 +178,22 @@ def trajectory_metrics(
     reference that repeats a call requires that call to repeat in the trace.
     """
 
-    observed_calls = tool_call_trajectory(observed, ignored_args=ignored_args)
-    reference_calls = tool_call_trajectory(reference, ignored_args=ignored_args)
+    return metrics_from_calls(
+        tool_call_trajectory(observed, ignored_args=ignored_args),
+        tool_call_trajectory(reference, ignored_args=ignored_args),
+    )
+
+
+def metrics_from_calls(
+    observed_calls: list[ToolCall],
+    reference_calls: list[ToolCall],
+) -> TrajectoryMetrics:
+    """Score trajectories already canonicalized by :func:`tool_call_trajectory`.
+
+    Callers that need several measurements over one trace, such as scoring a run against
+    its reference while also reporting the reference-free pathologies, canonicalize the
+    calls once and share them instead of rebuilding the same sequence per measurement.
+    """
 
     in_order = _lcs_length(observed_calls, reference_calls)
     any_order = sum((Counter(observed_calls) & Counter(reference_calls)).values())
