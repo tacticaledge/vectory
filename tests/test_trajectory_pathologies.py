@@ -215,6 +215,27 @@ def test_an_explicitly_empty_result_still_counts_as_an_observation():
     assert observation_trail(mixed) == ["rows", "rows"]
 
 
+def test_an_empty_result_counts_the_same_whether_it_arrived_as_output_or_content():
+    # Exporters that report results as text must not score differently from the ones that
+    # report them as structured output.
+    as_content = [{"type": "tool_result", "name": "search", "content": ""} for _ in range(3)]
+
+    assert observation_trail(as_content) == ["", "", ""]
+
+    report = detect_trajectory_pathologies(as_content)
+
+    assert report.observations == 3
+    assert report.stall_score == pytest.approx(1.0)
+    assert report.stalled is True
+    as_output = detect_trajectory_pathologies(_observations("", "", ""))
+    assert report.stall_score == as_output.stall_score
+
+    # An error event reporting nothing in its text payload is an observation too, while a
+    # result that supplied no payload at all stays out of the trail.
+    assert observation_trail([{"type": "error", "content": ""}]) == [""]
+    assert observation_trail([{"type": "tool_result", "name": "search"}]) == []
+
+
 def test_verdicts_compare_the_exact_rate_rather_than_the_rounded_one():
     # 1/3 exceeds a 0.3333 threshold, but rounding it to four decimals does not.
     one_in_three = _observations("same", "same", "fresh", "fresher")
@@ -255,6 +276,20 @@ def test_stall_score_uses_normalized_levenshtein_similarity():
     ).stall_score == pytest.approx(0.0)
     assert detect_trajectory_pathologies(
         near_duplicates, thresholds=PathologyThresholds(stall_similarity=0.79)
+    ).stall_score == pytest.approx(1.0)
+
+
+def test_a_similarity_sitting_exactly_on_the_threshold_is_not_a_stall():
+    # Seven edits over ten characters is exactly 0.3, and must stay exactly 0.3 rather
+    # than drifting just past a 0.3 threshold.
+    on_threshold = _observations("abcdefghij", "abcXXXXXXX")
+
+    assert observation_similarity("abcdefghij", "abcXXXXXXX") == 0.3
+    assert detect_trajectory_pathologies(
+        on_threshold, thresholds=PathologyThresholds(stall_similarity=0.3)
+    ).stall_score == pytest.approx(0.0)
+    assert detect_trajectory_pathologies(
+        on_threshold, thresholds=PathologyThresholds(stall_similarity=0.29)
     ).stall_score == pytest.approx(1.0)
 
 

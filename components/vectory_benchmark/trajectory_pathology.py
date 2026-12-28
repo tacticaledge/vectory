@@ -134,19 +134,23 @@ def _stringify(value: Any) -> str:
 def _observation_text(event: TraceEvent) -> str | None:
     """Text of one observation, or `None` when the event carried no result at all.
 
-    An explicitly empty result is an observation: a tool that keeps returning nothing is
-    exactly the no-progress case the stall score is meant to catch. An event carrying no
-    payload at all is a different thing, an observation nobody recorded, so it is skipped
-    instead of counting as one more empty result: a call event without any output is the
-    agent's request rather than what came back, and a result event without any output or
-    content says nothing about whether the run made progress.
+    An explicitly empty result is an observation, whether it arrived as `output` or as
+    `content`: a tool that keeps returning nothing is exactly the no-progress case the
+    stall score is meant to catch. An event carrying no payload at all is a different
+    thing, an observation nobody recorded, so it is skipped instead of counting as one
+    more empty result: a call event without any output is the agent's request rather than
+    what came back, and a result event without any output or content says nothing about
+    whether the run made progress. Normalization leaves `content` unset when no text
+    payload was supplied, which is what separates the two cases here.
     """
     if event.output is not None:
         return _stringify(event.output)
     if event.type == EventType.TOOL_CALL:
         # Exporters that attach the result to the call instead of emitting a result event.
         return None
-    return event.content or None
+    if "content" in event.model_fields_set:
+        return event.content
+    return None
 
 
 def observation_trail(source: TrajectorySource) -> list[str]:
@@ -181,7 +185,10 @@ def observation_similarity(first: str, second: str) -> float:
     if levenshtein_distance is None:
         return 0.0
     longest = max(len(left), len(right))
-    return 1.0 - (levenshtein_distance(left, right) / longest)
+    # Divided once rather than subtracted from one, so a pair sitting exactly on a
+    # threshold, such as seven edits over ten characters against `0.3`, is not pushed
+    # past it by the rounding error of the subtraction.
+    return (longest - levenshtein_distance(left, right)) / longest
 
 
 def dominant_cycle(names: Sequence[str]) -> tuple[int | None, int, int | None]:

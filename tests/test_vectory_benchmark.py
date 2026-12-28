@@ -461,6 +461,27 @@ def test_trace_parser_accepts_jsonl_and_aliases():
     assert run.events[0].name == "search"
 
 
+def test_normalized_events_keep_an_empty_payload_distinct_from_a_missing_one():
+    run = normalize_run(
+        {
+            "agent": "A",
+            "model": "m",
+            "task_id": "task.x",
+            "run_id": "r0",
+            "events": [
+                {"type": "tool_result", "content": ""},
+                {"type": "tool_result", "name": "search"},
+                {"type": "message", "text": "hello"},
+            ],
+        }
+    )
+
+    empty, missing, aliased = run.events
+    assert (empty.content, "content" in empty.model_fields_set) == ("", True)
+    assert (missing.content, "content" in missing.model_fields_set) == ("", False)
+    assert (aliased.content, "content" in aliased.model_fields_set) == ("hello", True)
+
+
 def test_unknown_task_id_rejected():
     suite = load_suite()
 
