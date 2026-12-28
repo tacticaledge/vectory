@@ -55,7 +55,9 @@ def normalize_event(raw: dict[str, Any] | TraceEvent) -> TraceEvent:
 
     An event that supplied no text payload at all leaves `content` unset rather than
     assigning it the empty default, so callers can tell an explicitly empty payload from
-    a missing one through `model_fields_set`.
+    a missing one through `model_fields_set`. A null text field is no payload rather than
+    an empty one, so `{"content": null}` leaves `content` unset while `{"content": ""}`
+    sets it.
     """
     if isinstance(raw, TraceEvent):
         return raw
@@ -64,7 +66,7 @@ def normalize_event(raw: dict[str, Any] | TraceEvent) -> TraceEvent:
     raw_type = str(event.get("type") or event.get("event_type") or "").lower()
     name = event.get("name") or event.get("tool_name") or event.get("command")
     content = event.get("content") or event.get("message") or event.get("text") or ""
-    has_content = any(key in event for key in ("content", "message", "text"))
+    has_content = any(event.get(key) is not None for key in ("content", "message", "text"))
 
     if not raw_type:
         if name or "input" in event or "arguments" in event:

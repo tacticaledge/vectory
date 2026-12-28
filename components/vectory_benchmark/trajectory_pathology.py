@@ -67,8 +67,10 @@ MIN_CYCLE_REPETITIONS = 2
 # trace length instead of growing with the square of it on very long traces.
 MAX_CYCLE_PERIOD = 50
 
-# Observations are compared over their leading characters, which bounds the edit-distance
-# work on traces that return large payloads.
+# Observations are compared over a bounded window of characters, which bounds the
+# edit-distance work on traces that return large payloads. The window is split between
+# the start and the end of a long payload, so two results sharing a long header are still
+# told apart by what came after it.
 OBSERVATION_COMPARE_CHARS = 500
 
 PATHOLOGY_CODES = ("tool_loop", "tool_oscillation", "no_progress_stall", "argument_thrash")
@@ -141,7 +143,9 @@ def _observation_text(event: TraceEvent) -> str | None:
     more empty result: a call event without any output is the agent's request rather than
     what came back, and a result event without any output or content says nothing about
     whether the run made progress. Normalization leaves `content` unset when no text
-    payload was supplied, which is what separates the two cases here.
+    payload was supplied, which is what separates the two cases here, so a caller that
+    serializes events itself has to keep an absent text field absent, as
+    `model_dump(exclude_unset=True)` does, for a missing result to stay missing.
     """
     if event.output is not None:
         return _stringify(event.output)
@@ -170,16 +174,32 @@ def observation_trail(source: TrajectorySource) -> list[str]:
     return texts
 
 
+def _compare_window(text: str) -> str:
+    """Bounded slice of an observation: a short payload whole, a long one head and tail.
+
+    Taking only the head would read two payloads that share a long header, such as a
+    repeated traceback banner, as identical even when everything after it changed, so
+    half of the budget comes from each end.
+    """
+
+    if len(text) <= OBSERVATION_COMPARE_CHARS:
+        return text
+    half = OBSERVATION_COMPARE_CHARS // 2
+    return text[:half] + text[-half:]
+
+
 def observation_similarity(first: str, second: str) -> float:
     """Normalized Levenshtein similarity of two observations, `1.0` when identical.
 
+    Long payloads are compared over `OBSERVATION_COMPARE_CHARS` characters taken from
+    both ends, so the cost stays bounded without a shared header hiding a changing tail.
     Without python-Levenshtein only byte-identical observations are comparable, so
     everything else is reported as fully distinct rather than guessed at.
     """
 
     if first == second:
         return 1.0
-    left, right = first[:OBSERVATION_COMPARE_CHARS], second[:OBSERVATION_COMPARE_CHARS]
+    left, right = _compare_window(first), _compare_window(second)
     if left == right:
         return 1.0
     if levenshtein_distance is None:

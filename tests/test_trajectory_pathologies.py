@@ -10,11 +10,16 @@ import pandas as pd
 import pytest
 
 from components.vectory_benchmark.reports import score_rows
-from components.vectory_benchmark.schemas import BenchmarkTask, TaskChecks, TaskLimits
+from components.vectory_benchmark.schemas import BenchmarkTask, TaskChecks, TaskLimits, TraceEvent
 from components.vectory_benchmark.scoring import score_run
-from components.vectory_benchmark.trace_parser import load_submission_payload, normalize_run
+from components.vectory_benchmark.trace_parser import (
+    load_submission_payload,
+    normalize_event,
+    normalize_run,
+)
 from components.vectory_benchmark.trajectory_pathology import (
     MAX_CYCLE_PERIOD,
+    OBSERVATION_COMPARE_CHARS,
     PathologyThresholds,
     count_oscillations,
     detect_trajectory_pathologies,
@@ -188,6 +193,33 @@ def test_a_result_event_without_any_payload_is_not_an_observation():
     assert report.stalled is False
 
 
+def test_a_result_whose_text_payload_is_null_is_not_an_observation():
+    # A null text field is a result nobody recorded, not an empty one, so two of them
+    # must not read as two identical empty observations.
+    nulls = [
+        {"type": "tool_result", "name": "search", "content": None},
+        {"type": "tool_result", "name": "read", "text": None},
+    ]
+
+    assert observation_trail(nulls) == []
+
+    report = detect_trajectory_pathologies(nulls)
+
+    assert report.observations == 0
+    assert report.stall_score == pytest.approx(0.0)
+    assert report.stalled is False
+
+
+def test_a_serialized_event_keeps_a_missing_result_missing_when_unset_stays_unset():
+    # Callers that serialize events themselves have to keep an absent text field absent,
+    # which is what the documented `exclude_unset=True` round trip preserves.
+    missing = normalize_event({"type": "tool_result", "name": "search"})
+    restored = TraceEvent(**missing.model_dump(exclude_unset=True))
+
+    assert observation_trail([restored, restored]) == []
+    assert detect_trajectory_pathologies([restored, restored]).stalled is False
+
+
 def test_a_tool_output_with_mixed_key_types_is_still_serialized():
     # Keys that cannot be sorted against each other must not abort the trail.
     trail = observation_trail([{"type": "tool_result", "output": {1: "one", "two": 2}}])
@@ -277,6 +309,24 @@ def test_stall_score_uses_normalized_levenshtein_similarity():
     assert detect_trajectory_pathologies(
         near_duplicates, thresholds=PathologyThresholds(stall_similarity=0.79)
     ).stall_score == pytest.approx(1.0)
+
+
+def test_results_sharing_a_long_header_but_differing_later_are_not_a_stall():
+    # Payloads longer than the compare window are read from both ends, so a repeated
+    # banner cannot hide what the tool actually returned after it.
+    header = "traceback (most recent call last):\n" * 40
+    first, second = header + "a" * 400, header + "b" * 400
+
+    assert len(header) > OBSERVATION_COMPARE_CHARS
+    assert observation_similarity(first, second) < 1.0
+
+    report = detect_trajectory_pathologies(_observations(first, second))
+
+    assert report.observations == 2
+    assert report.stall_score == pytest.approx(0.0)
+    assert report.stalled is False
+    # Two byte-identical long payloads are still a stalled step.
+    assert observation_similarity(first, first) == pytest.approx(1.0)
 
 
 def test_a_similarity_sitting_exactly_on_the_threshold_is_not_a_stall():
