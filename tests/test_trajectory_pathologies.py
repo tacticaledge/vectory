@@ -14,13 +14,13 @@ from components.vectory_benchmark.schemas import BenchmarkTask, TaskChecks, Task
 from components.vectory_benchmark.scoring import score_run
 from components.vectory_benchmark.trace_parser import load_submission_payload, normalize_run
 from components.vectory_benchmark.trajectory_pathology import (
+    MAX_CYCLE_PERIOD,
     PathologyThresholds,
     count_oscillations,
     detect_trajectory_pathologies,
-    longest_cycle_repetitions,
+    dominant_cycle,
     observation_similarity,
     observation_trail,
-    smallest_cycle,
 )
 
 
@@ -45,17 +45,27 @@ def _observations(*texts):
     return [{"type": "tool_result", "output": text} for text in texts]
 
 
-def test_repeated_block_reports_the_smallest_period_and_its_repetitions():
-    assert smallest_cycle(["a", "b", "a", "b", "a", "b"]) == (2, 3, 0)
-    assert smallest_cycle(["a", "a", "a"]) == (1, 3, 0)
+def test_repeated_block_reports_its_period_and_repetitions():
+    assert dominant_cycle(["a", "b", "a", "b", "a", "b"]) == (2, 3, 0)
+    assert dominant_cycle(["a", "a", "a"]) == (1, 3, 0)
     # The cycle is reported where it starts, after an unrelated opening call.
-    assert smallest_cycle(["setup", "a", "b", "a", "b"]) == (2, 2, 1)
+    assert dominant_cycle(["setup", "a", "b", "a", "b"]) == (2, 2, 1)
+    # Equal repeat counts go to the shortest block, so period 1 wins over period 2 here.
+    assert dominant_cycle(["a", "a", "b", "b"]) == (1, 2, 0)
 
 
 def test_sequence_without_a_back_to_back_repeat_reports_no_cycle():
-    assert smallest_cycle(["a", "b", "c", "a", "c", "b"]) == (None, 0, None)
-    assert smallest_cycle(["a"]) == (None, 0, None)
-    assert smallest_cycle([]) == (None, 0, None)
+    assert dominant_cycle(["a", "b", "c", "a", "c", "b"]) == (None, 0, None)
+    assert dominant_cycle(["a"]) == (None, 0, None)
+    assert dominant_cycle([]) == (None, 0, None)
+
+
+def test_a_block_longer_than_the_scanned_period_reports_no_cycle():
+    block = [f"tool_{step}" for step in range(MAX_CYCLE_PERIOD + 1)]
+
+    assert dominant_cycle(block * 2) == (None, 0, None)
+    # One call shorter and the same repeated block is in scope again.
+    assert dominant_cycle(block[:-1] * 2) == (MAX_CYCLE_PERIOD, 2, 0)
 
 
 def test_cycle_counts_come_from_the_tool_name_sequence_of_a_trace():
@@ -66,22 +76,20 @@ def test_cycle_counts_come_from_the_tool_name_sequence_of_a_trace():
     assert report.cycle_start == 0
 
 
-def test_longest_cycle_counts_repeats_of_every_block_not_only_the_smallest():
-    # The smallest block, "plan" twice, repeats fewer times than the search/read block.
+def test_the_block_that_spun_most_wins_over_a_shorter_one_that_repeated_less():
+    # The shortest block, "plan" twice, repeats fewer times than the search/read block.
     names = ["plan", "plan", "search", "read", "search", "read", "search", "read"]
 
-    assert smallest_cycle(names) == (1, 2, 0)
-    assert longest_cycle_repetitions(names) == 3
-    assert longest_cycle_repetitions(["a", "b", "c"]) == 0
-    assert longest_cycle_repetitions([]) == 0
+    assert dominant_cycle(names) == (2, 3, 2)
 
 
 def test_a_short_repeat_does_not_hide_a_longer_loop_from_the_verdict():
     trace = _calls("plan", "plan", "search", "read", "search", "read", "search", "read")
     report = detect_trajectory_pathologies(trace)
 
-    # The smallest cycle stays the reported one, while the verdict sees the longer loop.
-    assert (report.cycle_period, report.cycle_repetitions) == (1, 2)
+    # The reported cycle is the one behind the verdict, so the count explains the flag.
+    assert (report.cycle_period, report.cycle_repetitions, report.cycle_start) == (2, 3, 2)
+    assert report.cycle_repetitions > PathologyThresholds().max_cycle_repetitions
     assert report.looping is True
     assert "tool_loop" in report.codes
 
@@ -161,6 +169,31 @@ def test_single_observation_and_empty_trace_report_defined_values():
     assert empty.cycle_period is None
     assert empty.thrash_rate == pytest.approx(0.0)
     assert empty.codes == []
+
+
+def test_a_result_event_without_any_payload_is_not_an_observation():
+    # Two result events that carry no payload at all are missing observations, not two
+    # identical empty ones, so they must not look like a stall.
+    missing = [
+        {"type": "tool_result", "name": "search"},
+        {"type": "tool_result", "name": "read"},
+    ]
+
+    assert observation_trail(missing) == []
+
+    report = detect_trajectory_pathologies(missing)
+
+    assert report.observations == 0
+    assert report.stall_score == pytest.approx(0.0)
+    assert report.stalled is False
+
+
+def test_a_tool_output_with_mixed_key_types_is_still_serialized():
+    # Keys that cannot be sorted against each other must not abort the trail.
+    trail = observation_trail([{"type": "tool_result", "output": {1: "one", "two": 2}}])
+
+    assert len(trail) == 1
+    assert "one" in trail[0]
 
 
 def test_an_explicitly_empty_result_still_counts_as_an_observation():
@@ -309,6 +342,18 @@ def test_detectors_complete_quickly_on_a_five_hundred_step_trace():
     assert elapsed < 1.0
 
 
+def test_a_long_trace_without_any_repeat_stays_the_cheap_case():
+    # The cycle scan touches each position once per scanned period, so a long trace that
+    # never repeats a call must not cost more than a short one that loops.
+    names = [f"tool_{step}" for step in range(4000)]
+
+    started = time.perf_counter()
+    assert dominant_cycle(names) == (None, 0, None)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 1.0
+
+
 def _loop_task(task_id):
     return BenchmarkTask(
         task_id=task_id,
@@ -330,11 +375,15 @@ def test_scored_runs_and_report_rows_carry_the_pathology_diagnostics():
 
     assert score.facts["cycle_period"] == 1
     assert score.facts["cycle_repetitions"] == 9
+    assert score.facts["cycle_start"] == 0
     assert score.facts["oscillation_count"] == 0
     assert score.facts["stall_score"] == pytest.approx(0.0)
     assert score.facts["thrash_rate"] == pytest.approx(8 / 9, abs=1e-4)
+    # Thrash is the redundant-call rate read as a pathology, from one shared count.
+    assert score.facts["thrash_rate"] == score.facts["redundant_call_rate"]
     assert score.facts["trajectory_pathologies"] == "tool_loop,argument_thrash"
     assert row["cycle_repetitions"] == 9
+    assert row["cycle_start"] == 0
     assert row["trajectory_pathologies"] == "tool_loop,argument_thrash"
 
 

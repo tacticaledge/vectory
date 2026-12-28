@@ -452,7 +452,7 @@ metrics.in_order_recall, metrics.redundant_call_rate
 
 Arguments are compared as key-sorted JSON, so key order and whitespace never change a result, and the per-tool ignore list drops volatile fields such as timestamps. See [docs/vectory_benchmark.md](docs/vectory_benchmark.md) for the definitions and the empty-trajectory convention.
 
-A redundant-call rate says how much work repeated, not how the run got stuck. Every scored run also reports loop, oscillation, and stall detection over its tool-call sequence, with no reference trajectory needed: `cycle_period` and `cycle_repetitions` for the smallest block that repeats back to back, `oscillation_count` for A-B-A-B windows over canonical `(tool, arguments)` pairs, `stall_score` for consecutive observations that carried no new information, `thrash_rate` for calls that repeat an identical earlier call, and `trajectory_pathologies` for the codes a run triggered:
+A redundant-call rate says how much work repeated, not how the run got stuck. Every scored run also reports loop, oscillation, and stall detection over its tool-call sequence, with no reference trajectory needed: `cycle_period` and `cycle_repetitions` for the block that repeats back to back the most times, `oscillation_count` for A-B-A-B windows over canonical `(tool, arguments)` pairs, `stall_score` for consecutive observations that carried no new information, `thrash_rate` for calls that repeat an identical earlier call, and `trajectory_pathologies` for the codes a run triggered:
 
 ```python
 from components.vectory_benchmark import PathologyThresholds, detect_trajectory_pathologies

@@ -6,19 +6,22 @@ which is visible from the trace alone.
 
 Four pathologies are counted, every one of them deterministic and offline:
 
-- **Cycle**: the smallest block length `p` whose tool-name sequence repeats back to back
-  at least twice, together with how many times that block repeated. Two consecutive
+- **Cycle**: the block length `p` whose tool-name sequence repeats back to back the most
+  times, together with that repeat count and where the repetition starts. Two consecutive
   repeats is the structural definition of a cycle, so `[a, b, a, b, a, b]` reports period
   `2` with `3` repetitions, while a sequence with no back-to-back repeat reports no cycle.
-  The smallest cycle is the reported one, but the verdict counts the repeats of every
-  block, so a short repeat cannot hide a longer block that spun more times.
+  The reported cycle is the one the verdict reacts to, so a short repeat cannot hide a
+  longer block that spun more times, and ties go to the shortest block. Blocks longer
+  than `MAX_CYCLE_PERIOD` are out of scope, which keeps the scan linear in trace length.
 - **Oscillation**: A-B-A-B windows over canonical `(tool, arguments)` signatures, where
   `A` and `B` differ. Overlapping windows are counted separately, so a long ping-pong
   between two calls scores higher than a single flip-flop.
 - **No-progress stall**: the fraction of consecutive observations that are byte-identical
   or whose normalized Levenshtein similarity exceeds `stall_similarity`.
 - **Argument thrash**: calls that repeat an identical earlier `(tool, arguments)` pair,
-  divided by the total number of calls.
+  divided by the total number of calls. This is the duplicate count the reference-based
+  metrics report as `redundant_call_rate`, taken from the same shared count and given a
+  verdict here, so the two reported names cannot drift apart.
 
 Each count comes with a boolean verdict. A verdict flips when its count or rate goes
 strictly past the configured threshold, so a trace sitting exactly on a threshold is not
@@ -46,6 +49,7 @@ from components.vectory_benchmark.trajectory import (
     IgnoredArgs,
     ToolCall,
     TrajectorySource,
+    redundant_call_count,
     tool_call_trajectory,
 )
 
@@ -58,6 +62,10 @@ except ImportError:  # pragma: no cover - exercised only without python-Levensht
 
 # A cycle needs at least this many back-to-back repeats of a block to exist at all.
 MIN_CYCLE_REPETITIONS = 2
+
+# Longest block the cycle scan considers, which bounds the scan to a multiple of the
+# trace length instead of growing with the square of it on very long traces.
+MAX_CYCLE_PERIOD = 50
 
 # Observations are compared over their leading characters, which bounds the edit-distance
 # work on traces that return large payloads.
@@ -115,22 +123,30 @@ def _stringify(value: Any) -> str:
         return ""
     if isinstance(value, str):
         return value
-    return json.dumps(value, sort_keys=True, default=str)
+    try:
+        return json.dumps(value, sort_keys=True, default=str)
+    except TypeError:
+        # Keys that cannot be sorted against each other, such as a payload mixing string
+        # and integer keys, still have to produce an observation rather than abort scoring.
+        return str(value)
 
 
 def _observation_text(event: TraceEvent) -> str | None:
     """Text of one observation, or `None` when the event carried no result at all.
 
     An explicitly empty result is an observation: a tool that keeps returning nothing is
-    exactly the no-progress case the stall score is meant to catch. A call event without
-    any output, by contrast, is the agent's request rather than what came back.
+    exactly the no-progress case the stall score is meant to catch. An event carrying no
+    payload at all is a different thing, an observation nobody recorded, so it is skipped
+    instead of counting as one more empty result: a call event without any output is the
+    agent's request rather than what came back, and a result event without any output or
+    content says nothing about whether the run made progress.
     """
     if event.output is not None:
         return _stringify(event.output)
     if event.type == EventType.TOOL_CALL:
         # Exporters that attach the result to the call instead of emitting a result event.
         return None
-    return event.content
+    return event.content or None
 
 
 def observation_trail(source: TrajectorySource) -> list[str]:
@@ -168,59 +184,36 @@ def observation_similarity(first: str, second: str) -> float:
     return 1.0 - (levenshtein_distance(left, right) / longest)
 
 
-def _repeats_at(names: Sequence[str], start: int, period: int) -> int:
-    """How often the block at `start` repeats back to back, counting the block itself."""
-    repeats = 1
-    index = start + period
-    while index + period <= len(names) and all(
-        names[index + offset] == names[start + offset] for offset in range(period)
-    ):
-        repeats += 1
-        index += period
-    return repeats
+def dominant_cycle(names: Sequence[str]) -> tuple[int | None, int, int | None]:
+    """Return `(period, repetitions, start)` of the block that repeated the most times.
 
-
-def smallest_cycle(names: Sequence[str]) -> tuple[int | None, int, int | None]:
-    """Return `(period, repetitions, start)` of the smallest exact cycle, else no cycle.
-
-    The smallest period wins; among positions sharing that period the longest run of
-    consecutive repeats is reported. A sequence with no back-to-back repeat returns
-    `(None, 0, None)`.
+    The block with the most back-to-back repeats wins, since that is the one the looping
+    verdict reacts to; ties go to the shortest block and then to the earliest start, so a
+    short repeat never hides a longer block that spun more times. A sequence with no
+    back-to-back repeat returns `(None, 0, None)`, as does a repeat whose block is longer
+    than `MAX_CYCLE_PERIOD`.
     """
 
     total = len(names)
-    for period in range(1, total // MIN_CYCLE_REPETITIONS + 1):
-        best_start, best_repeats = None, 0
-        for start in range(total - period * MIN_CYCLE_REPETITIONS + 1):
-            repeats = _repeats_at(names, start, period)
-            if repeats >= MIN_CYCLE_REPETITIONS and repeats > best_repeats:
-                best_start, best_repeats = start, repeats
-        if best_repeats:
-            return period, best_repeats, best_start
-    return None, 0, None
-
-
-def longest_cycle_repetitions(names: Sequence[str]) -> int:
-    """Most back-to-back repeats reached by any block, `0` when nothing repeats.
-
-    `smallest_cycle` reports the shortest repeating block, which can repeat fewer times
-    than a longer block in the same sequence, so the looping verdict reads this instead.
-    """
-
-    total = len(names)
-    best = 0
-    for period in range(1, total // MIN_CYCLE_REPETITIONS + 1):
+    best: tuple[int, int, int] | None = None
+    longest_period = min(total // MIN_CYCLE_REPETITIONS, MAX_CYCLE_PERIOD)
+    for period in range(1, longest_period + 1):
         # A run of `length` positions that each equal the position `period` earlier spans
         # a window of `length + period` names with that period, holding that many whole
         # blocks. Scanning runs keeps this linear in the sequence for every period.
-        run = longest = 0
+        run = 0
         for index in range(period, total):
-            run = run + 1 if names[index] == names[index - period] else 0
-            longest = max(longest, run)
-        repeats = (longest + period) // period
-        if repeats >= MIN_CYCLE_REPETITIONS:
-            best = max(best, repeats)
-    return best
+            if names[index] != names[index - period]:
+                run = 0
+                continue
+            run += 1
+            repeats = (run + period) // period
+            if repeats >= MIN_CYCLE_REPETITIONS and (best is None or repeats > best[0]):
+                best = (repeats, period, index - run - period + 1)
+    if best is None:
+        return None, 0, None
+    repeats, period, start = best
+    return period, repeats, start
 
 
 def count_oscillations(signatures: Sequence[ToolCall]) -> int:
@@ -275,11 +268,13 @@ def detect_trajectory_pathologies(
     events = source if isinstance(source, AgentRun) else list(source)
     calls = tool_call_trajectory(events, ignored_args=ignored_args)
     names = [tool for tool, _ in calls]
-    period, repetitions, start = smallest_cycle(names)
+    period, repetitions, start = dominant_cycle(names)
     oscillations = count_oscillations(calls)
     observations = observation_trail(events)
     stalled_steps, score = stall_score(observations, similarity=limits.stall_similarity)
-    thrash_pairs = len(calls) - len(set(calls))
+    # The same canonical duplicate count the reference-based metrics report as
+    # `redundant_call_rate`, read here as a pathology with a verdict attached.
+    thrash_pairs = redundant_call_count(calls)
     thrash_rate = thrash_pairs / len(calls) if calls else 0.0
 
     # Rates are reported rounded and compared exact, so presentation precision cannot
@@ -295,7 +290,7 @@ def detect_trajectory_pathologies(
         stall_score=round(score, 4),
         thrash_pairs=thrash_pairs,
         thrash_rate=round(thrash_rate, 4),
-        looping=longest_cycle_repetitions(names) > limits.max_cycle_repetitions,
+        looping=repetitions > limits.max_cycle_repetitions,
         oscillating=oscillations > limits.max_oscillations,
         stalled=score > limits.max_stall_score,
         thrashing=thrash_rate > limits.max_thrash_rate,

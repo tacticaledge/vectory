@@ -41,6 +41,7 @@ TRAJECTORY_FACT_KEYS = (
     "redundant_call_rate",
     "cycle_period",
     "cycle_repetitions",
+    "cycle_start",
     "oscillation_count",
     "stall_score",
     "thrash_rate",

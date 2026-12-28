@@ -137,6 +137,16 @@ def tool_call_trajectory(
     return calls
 
 
+def redundant_call_count(calls: Sequence[ToolCall]) -> int:
+    """Calls that repeat an identical canonical call already made earlier in the run.
+
+    One definition serves both `redundant_call_rate` here and the argument-thrash count
+    in the pathology detectors, so the two reported names cannot drift apart.
+    """
+
+    return len(calls) - len(set(calls))
+
+
 def _lcs_length(observed: list[ToolCall], reference: list[ToolCall]) -> int:
     """Length of the longest common subsequence, which is the in-order match count."""
     if not observed or not reference:
@@ -173,7 +183,7 @@ def trajectory_metrics(
 
     in_order = _lcs_length(observed_calls, reference_calls)
     any_order = sum((Counter(observed_calls) & Counter(reference_calls)).values())
-    redundant = len(observed_calls) - len(set(observed_calls))
+    redundant = redundant_call_count(observed_calls)
 
     return TrajectoryMetrics(
         observed_calls=len(observed_calls),

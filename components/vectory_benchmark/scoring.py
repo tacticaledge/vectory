@@ -346,6 +346,7 @@ def _trajectory_facts(task: BenchmarkTask, run: AgentRun) -> dict[str, Any]:
         "redundant_call_rate": metrics.redundant_call_rate,
         "cycle_period": pathologies.cycle_period,
         "cycle_repetitions": pathologies.cycle_repetitions,
+        "cycle_start": pathologies.cycle_start,
         "oscillation_count": pathologies.oscillations,
         "stall_score": pathologies.stall_score,
         "thrash_rate": pathologies.thrash_rate,
