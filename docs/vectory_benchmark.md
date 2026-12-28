@@ -186,16 +186,16 @@ A redundant-call rate says how much work repeated, not how the run got stuck. Th
 
 | Count | Definition |
 | --- | --- |
-| `cycle_period`, `cycle_repetitions` | The smallest block length whose tool-name sequence repeats back to back, and how many times that block repeated. Two consecutive repeats is the structural definition of a cycle, so `[a, b, a, b, a, b]` reports period `2` with `3` repetitions, and a sequence with no back-to-back repeat reports no cycle. `cycle_start` in the Python report gives the index where the cycle begins. |
+| `cycle_period`, `cycle_repetitions` | The smallest block length whose tool-name sequence repeats back to back, and how many times that block repeated. Two consecutive repeats is the structural definition of a cycle, so `[a, b, a, b, a, b]` reports period `2` with `3` repetitions, and a sequence with no back-to-back repeat reports no cycle. `cycle_start` in the Python report gives the index where the cycle begins. The reported cycle is the smallest one, while the `looping` verdict counts the repeats of every block, so a short repeat cannot hide a longer block that spun more times. |
 | `oscillation_count` | A-B-A-B windows over canonical `(tool, arguments)` signatures where `A` and `B` differ. Overlapping windows count separately, so a long ping-pong between two calls scores higher than a single flip-flop. |
-| `stall_score` | Fraction of consecutive observations that are byte-identical or whose normalized Levenshtein similarity exceeds `stall_similarity`. Identical observations throughout score `1.0`, all-distinct observations score `0.0`, and a run with fewer than two observations scores `0.0`. Observations come from tool results, error events, and any output attached to a call, compared over their first 500 characters. |
+| `stall_score` | Fraction of consecutive observations that are byte-identical or whose normalized Levenshtein similarity exceeds `stall_similarity`. Identical observations throughout score `1.0`, all-distinct observations score `0.0`, and a run with fewer than two observations scores `0.0`. Observations come from tool results, error events, and any output attached to a call, compared over their first 500 characters. A result that came back explicitly empty is an observation, since a tool that keeps returning nothing is the no-progress case this score is meant to catch; a call event with no output at all is the request rather than a result, so it is skipped. |
 | `thrash_rate` | Calls that repeat an identical earlier `(tool, arguments)` pair, divided by the total calls. Arguments are canonicalized, so the same call written with keys in a different order counts as one thrash pair. |
 
-Each count has a boolean verdict, and `trajectory_pathologies` lists the codes a run triggered: `tool_loop`, `tool_oscillation`, `no_progress_stall`, `argument_thrash`. A verdict flips when its count or rate goes strictly past its threshold, so a run sitting exactly on a threshold is not flagged:
+Each count has a boolean verdict, and `trajectory_pathologies` lists the codes a run triggered: `tool_loop`, `tool_oscillation`, `no_progress_stall`, `argument_thrash`. A verdict flips when its count or rate goes strictly past its threshold, so a run sitting exactly on a threshold is not flagged. Rates are reported rounded to four decimals and compared against their thresholds exactly, so presentation precision never decides a verdict:
 
 | Threshold | Default | Verdict |
 | --- | --- | --- |
-| `max_cycle_repetitions` | `2` | `looping` when a block repeats back to back more times than this. |
+| `max_cycle_repetitions` | `2` | `looping` when any block, not only the smallest reported one, repeats back to back more times than this. |
 | `max_oscillations` | `1` | `oscillating` when more A-B-A-B windows than this appear. |
 | `stall_similarity` | `0.95` | Consecutive observations above this similarity carried no new information. |
 | `max_stall_score` | `0.5` | `stalled` when more than this fraction of consecutive observations stalled. |

@@ -17,7 +17,9 @@ from components.vectory_benchmark.trajectory_pathology import (
     PathologyThresholds,
     count_oscillations,
     detect_trajectory_pathologies,
+    longest_cycle_repetitions,
     observation_similarity,
+    observation_trail,
     smallest_cycle,
 )
 
@@ -62,6 +64,26 @@ def test_cycle_counts_come_from_the_tool_name_sequence_of_a_trace():
     assert report.cycle_period == 2
     assert report.cycle_repetitions == 3
     assert report.cycle_start == 0
+
+
+def test_longest_cycle_counts_repeats_of_every_block_not_only_the_smallest():
+    # The smallest block, "plan" twice, repeats fewer times than the search/read block.
+    names = ["plan", "plan", "search", "read", "search", "read", "search", "read"]
+
+    assert smallest_cycle(names) == (1, 2, 0)
+    assert longest_cycle_repetitions(names) == 3
+    assert longest_cycle_repetitions(["a", "b", "c"]) == 0
+    assert longest_cycle_repetitions([]) == 0
+
+
+def test_a_short_repeat_does_not_hide_a_longer_loop_from_the_verdict():
+    trace = _calls("plan", "plan", "search", "read", "search", "read", "search", "read")
+    report = detect_trajectory_pathologies(trace)
+
+    # The smallest cycle stays the reported one, while the verdict sees the longer loop.
+    assert (report.cycle_period, report.cycle_repetitions) == (1, 2)
+    assert report.looping is True
+    assert "tool_loop" in report.codes
 
 
 def test_oscillation_counts_ab_ab_windows_over_call_signatures():
@@ -139,6 +161,54 @@ def test_single_observation_and_empty_trace_report_defined_values():
     assert empty.cycle_period is None
     assert empty.thrash_rate == pytest.approx(0.0)
     assert empty.codes == []
+
+
+def test_an_explicitly_empty_result_still_counts_as_an_observation():
+    empty_results = _observations("", "", "")
+
+    assert observation_trail(empty_results) == ["", "", ""]
+
+    report = detect_trajectory_pathologies(empty_results)
+
+    assert report.observations == 3
+    assert report.stalled_steps == 2
+    assert report.stall_score == pytest.approx(1.0)
+    assert report.stalled is True
+
+    # A call event carrying no output at all is the request, not an observation, so it
+    # never makes two observations around it look adjacent.
+    mixed = _observations("rows") + _calls("search") + _observations("rows")
+
+    assert observation_trail(mixed) == ["rows", "rows"]
+
+
+def test_verdicts_compare_the_exact_rate_rather_than_the_rounded_one():
+    # 1/3 exceeds a 0.3333 threshold, but rounding it to four decimals does not.
+    one_in_three = _observations("same", "same", "fresh", "fresher")
+    stalled = detect_trajectory_pathologies(
+        one_in_three, thresholds=PathologyThresholds(max_stall_score=0.3333)
+    )
+
+    assert stalled.stall_score == pytest.approx(0.3333)
+    assert stalled.stalled is True
+
+    thrash = detect_trajectory_pathologies(
+        _calls("search", "search") + _calls("read"),
+        thresholds=PathologyThresholds(max_thrash_rate=0.3333),
+    )
+
+    assert (thrash.total_calls, thrash.thrash_pairs) == (3, 1)
+    assert thrash.thrash_rate == pytest.approx(0.3333)
+    assert thrash.thrashing is True
+
+
+def test_a_one_shot_event_iterable_feeds_both_the_call_and_observation_counts():
+    trace = _calls("search", "read", "search", "read") + _observations("same", "same")
+    report = detect_trajectory_pathologies(event for event in trace)
+
+    assert report.total_calls == 4
+    assert report.observations == 2
+    assert report.stall_score == pytest.approx(1.0)
 
 
 def test_stall_score_uses_normalized_levenshtein_similarity():

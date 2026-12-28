@@ -10,6 +10,8 @@ Four pathologies are counted, every one of them deterministic and offline:
   at least twice, together with how many times that block repeated. Two consecutive
   repeats is the structural definition of a cycle, so `[a, b, a, b, a, b]` reports period
   `2` with `3` repetitions, while a sequence with no back-to-back repeat reports no cycle.
+  The smallest cycle is the reported one, but the verdict counts the repeats of every
+  block, so a short repeat cannot hide a longer block that spun more times.
 - **Oscillation**: A-B-A-B windows over canonical `(tool, arguments)` signatures, where
   `A` and `B` differ. Overlapping windows are counted separately, so a long ping-pong
   between two calls scores higher than a single flip-flop.
@@ -20,7 +22,9 @@ Four pathologies are counted, every one of them deterministic and offline:
 
 Each count comes with a boolean verdict. A verdict flips when its count or rate goes
 strictly past the configured threshold, so a trace sitting exactly on a threshold is not
-flagged. The defaults live on :class:`PathologyThresholds`.
+flagged. Verdicts compare the exact fraction while the reported rates are rounded for
+presentation, so rounding can never decide a verdict. The defaults live on
+:class:`PathologyThresholds`.
 """
 
 from __future__ import annotations
@@ -114,12 +118,19 @@ def _stringify(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=str)
 
 
-def _observation_text(event: TraceEvent) -> str:
-    """Text of one observation: what came back, not what the agent asked for."""
+def _observation_text(event: TraceEvent) -> str | None:
+    """Text of one observation, or `None` when the event carried no result at all.
+
+    An explicitly empty result is an observation: a tool that keeps returning nothing is
+    exactly the no-progress case the stall score is meant to catch. A call event without
+    any output, by contrast, is the agent's request rather than what came back.
+    """
+    if event.output is not None:
+        return _stringify(event.output)
     if event.type == EventType.TOOL_CALL:
         # Exporters that attach the result to the call instead of emitting a result event.
-        return _stringify(event.output)
-    return _stringify(event.output) or event.content
+        return None
+    return event.content
 
 
 def observation_trail(source: TrajectorySource) -> list[str]:
@@ -134,7 +145,7 @@ def observation_trail(source: TrajectorySource) -> list[str]:
         if event.type not in {EventType.TOOL_RESULT, EventType.TOOL_CALL, EventType.ERROR}:
             continue
         text = _observation_text(event)
-        if text:
+        if text is not None:
             texts.append(text)
     return texts
 
@@ -189,6 +200,29 @@ def smallest_cycle(names: Sequence[str]) -> tuple[int | None, int, int | None]:
     return None, 0, None
 
 
+def longest_cycle_repetitions(names: Sequence[str]) -> int:
+    """Most back-to-back repeats reached by any block, `0` when nothing repeats.
+
+    `smallest_cycle` reports the shortest repeating block, which can repeat fewer times
+    than a longer block in the same sequence, so the looping verdict reads this instead.
+    """
+
+    total = len(names)
+    best = 0
+    for period in range(1, total // MIN_CYCLE_REPETITIONS + 1):
+        # A run of `length` positions that each equal the position `period` earlier spans
+        # a window of `length + period` names with that period, holding that many whole
+        # blocks. Scanning runs keeps this linear in the sequence for every period.
+        run = longest = 0
+        for index in range(period, total):
+            run = run + 1 if names[index] == names[index - period] else 0
+            longest = max(longest, run)
+        repeats = (longest + period) // period
+        if repeats >= MIN_CYCLE_REPETITIONS:
+            best = max(best, repeats)
+    return best
+
+
 def count_oscillations(signatures: Sequence[ToolCall]) -> int:
     """Count A-B-A-B windows over canonical call signatures, where A and B differ."""
 
@@ -204,8 +238,10 @@ def count_oscillations(signatures: Sequence[ToolCall]) -> int:
 def stall_score(observations: Sequence[str], *, similarity: float) -> tuple[int, float]:
     """Return `(stalled steps, stall score)` over consecutive observation pairs.
 
-    The score is the fraction of consecutive pairs that carried no new information. A
-    trace with fewer than two observations scores `0.0`, having no pair to compare.
+    The score is the exact, unrounded fraction of consecutive pairs that carried no new
+    information, so a caller comparing it with a threshold is never thrown off by
+    presentation rounding. A trace with fewer than two observations scores `0.0`, having
+    no pair to compare.
     """
 
     pairs = len(observations) - 1
@@ -217,7 +253,7 @@ def stall_score(observations: Sequence[str], *, similarity: float) -> tuple[int,
         if observations[index] == observations[index + 1]
         or observation_similarity(observations[index], observations[index + 1]) > similarity
     )
-    return stalled, round(stalled / pairs, 4)
+    return stalled, stalled / pairs
 
 
 def detect_trajectory_pathologies(
@@ -229,20 +265,25 @@ def detect_trajectory_pathologies(
     """Detect loops, oscillation, stalls, and thrash in one trace.
 
     `source` may be an `AgentRun` or any event sequence; non-tool events are skipped by
-    the call-based counts, and observations feed the stall score. `ignored_args` drops
-    volatile argument fields before calls are compared, exactly as it does for the
-    reference-based trajectory metrics.
+    the call-based counts, and observations feed the stall score. A one-shot iterable is
+    materialized first, since the calls and the observations are two passes over the same
+    events. `ignored_args` drops volatile argument fields before calls are compared,
+    exactly as it does for the reference-based trajectory metrics.
     """
 
     limits = thresholds or PathologyThresholds()
-    calls = tool_call_trajectory(source, ignored_args=ignored_args)
-    period, repetitions, start = smallest_cycle([tool for tool, _ in calls])
+    events = source if isinstance(source, AgentRun) else list(source)
+    calls = tool_call_trajectory(events, ignored_args=ignored_args)
+    names = [tool for tool, _ in calls]
+    period, repetitions, start = smallest_cycle(names)
     oscillations = count_oscillations(calls)
-    observations = observation_trail(source)
+    observations = observation_trail(events)
     stalled_steps, score = stall_score(observations, similarity=limits.stall_similarity)
     thrash_pairs = len(calls) - len(set(calls))
-    thrash_rate = round(thrash_pairs / len(calls), 4) if calls else 0.0
+    thrash_rate = thrash_pairs / len(calls) if calls else 0.0
 
+    # Rates are reported rounded and compared exact, so presentation precision cannot
+    # decide a verdict that sits just past its threshold.
     return TrajectoryPathologyReport(
         total_calls=len(calls),
         cycle_period=period,
@@ -251,10 +292,10 @@ def detect_trajectory_pathologies(
         oscillations=oscillations,
         observations=len(observations),
         stalled_steps=stalled_steps,
-        stall_score=score,
+        stall_score=round(score, 4),
         thrash_pairs=thrash_pairs,
-        thrash_rate=thrash_rate,
-        looping=repetitions > limits.max_cycle_repetitions,
+        thrash_rate=round(thrash_rate, 4),
+        looping=longest_cycle_repetitions(names) > limits.max_cycle_repetitions,
         oscillating=oscillations > limits.max_oscillations,
         stalled=score > limits.max_stall_score,
         thrashing=thrash_rate > limits.max_thrash_rate,
