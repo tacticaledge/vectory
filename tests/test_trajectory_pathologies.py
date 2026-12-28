@@ -192,6 +192,11 @@ def test_a_result_event_without_any_payload_is_not_an_observation():
     assert report.stall_score == pytest.approx(0.0)
     assert report.stalled is False
 
+    # The same holds on the scored path, where the events are validated into a run first.
+    run = normalize_run({"task_id": "t", "run_id": "t.run_0", "events": missing})
+
+    assert detect_trajectory_pathologies(run).observations == 0
+
 
 def test_a_result_whose_text_payload_is_null_is_not_an_observation():
     # A null text field is a result nobody recorded, not an empty one, so two of them
@@ -327,6 +332,72 @@ def test_results_sharing_a_long_header_but_differing_later_are_not_a_stall():
     assert report.stalled is False
     # Two byte-identical long payloads are still a stalled step.
     assert observation_similarity(first, first) == pytest.approx(1.0)
+
+
+def test_results_sharing_both_ends_but_differing_in_the_middle_are_not_a_stall():
+    # A change confined to the middle of a long payload is still a change, so a shared
+    # header and footer must not read as two identical results.
+    head, tail = "H" * 300, "T" * 300
+    first, second = head + "a" * 400 + tail, head + "b" * 400 + tail
+
+    assert len(first) > OBSERVATION_COMPARE_CHARS
+    assert observation_similarity(first, second) < 1.0
+
+    report = detect_trajectory_pathologies(_observations(first, second))
+
+    assert report.stall_score == pytest.approx(0.0)
+    assert report.stalled is False
+
+
+def test_a_single_edit_in_a_long_payload_still_reads_as_no_progress():
+    # The other side of the same comparison: a payload that changed in one character
+    # carried no new information and must stay a stalled step.
+    body = "row\n" * 500
+    nearly_identical = _observations(body + "a", body + "b")
+
+    assert observation_similarity(body + "a", body + "b") > 0.95
+
+    report = detect_trajectory_pathologies(nearly_identical)
+
+    assert report.stall_score == pytest.approx(1.0)
+    assert report.stalled is True
+
+
+def test_the_documented_example_reports_the_documented_codes():
+    # The trace and the outputs in docs/vectory_benchmark.md, kept honest here.
+    stuck = []
+    for minute in range(3):
+        stuck.append(
+            {
+                "type": "tool_call",
+                "name": "search",
+                "input": {"query": "pricing", "requested_at": f"09:0{minute}"},
+            }
+        )
+        stuck.append({"type": "tool_result", "output": "no rows matched"})
+
+    report = detect_trajectory_pathologies(
+        stuck,
+        thresholds=PathologyThresholds(max_thrash_rate=0.1),
+        ignored_args={"search": ["requested_at"]},
+    )
+
+    assert (report.cycle_period, report.cycle_repetitions) == (1, 3)
+    assert report.stall_score == pytest.approx(1.0)
+    assert report.codes == ["tool_loop", "no_progress_stall", "argument_thrash"]
+
+
+def test_comparing_two_large_payloads_stays_bounded():
+    # Skipping shared ends must not turn into a per-character scan of a large result.
+    shared = "line of output\n" * 20_000
+    first, second = shared + "a" + shared, shared + "b" + shared
+
+    started = time.perf_counter()
+    similarity = observation_similarity(first, second)
+    elapsed = time.perf_counter() - started
+
+    assert similarity > 0.95
+    assert elapsed < 0.5
 
 
 def test_a_similarity_sitting_exactly_on_the_threshold_is_not_a_stall():

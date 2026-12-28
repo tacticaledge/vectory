@@ -68,9 +68,9 @@ MIN_CYCLE_REPETITIONS = 2
 MAX_CYCLE_PERIOD = 50
 
 # Observations are compared over a bounded window of characters, which bounds the
-# edit-distance work on traces that return large payloads. The window is split between
-# the start and the end of a long payload, so two results sharing a long header are still
-# told apart by what came after it.
+# edit-distance work on traces that return large payloads. The window covers the part
+# where the two payloads actually differ, so a long shared header or footer cannot hide
+# what the tool returned between them.
 OBSERVATION_COMPARE_CHARS = 500
 
 PATHOLOGY_CODES = ("tool_loop", "tool_oscillation", "no_progress_stall", "argument_thrash")
@@ -174,13 +174,51 @@ def observation_trail(source: TrajectorySource) -> list[str]:
     return texts
 
 
-def _compare_window(text: str) -> str:
-    """Bounded slice of an observation: a short payload whole, a long one head and tail.
+def _shared_prefix(first: str, second: str) -> int:
+    """Length of the prefix both payloads share, found by halving rather than scanning."""
 
-    Taking only the head would read two payloads that share a long header, such as a
-    repeated traceback banner, as identical even when everything after it changed, so
-    half of the budget comes from each end.
+    low, high = 0, min(len(first), len(second))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if first[:middle] == second[:middle]:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _shared_suffix(first: str, second: str, *, limit: int) -> int:
+    """Length of the suffix both payloads share, never more than `limit`.
+
+    The limit keeps the suffix from reaching back over characters the shared prefix
+    already covered, which would count one region of a payload twice.
     """
+
+    low, high = 0, limit
+    while low < high:
+        middle = (low + high + 1) // 2
+        if first[len(first) - middle :] == second[len(second) - middle :]:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _differing_cores(first: str, second: str) -> tuple[str, str]:
+    """The parts of two payloads that differ, with their shared ends stripped off.
+
+    Dropping a shared prefix and a shared suffix leaves the edit distance between the two
+    payloads unchanged, so this narrows the comparison to the region that actually
+    changed instead of spending the window budget on a repeated banner.
+    """
+
+    prefix = _shared_prefix(first, second)
+    suffix = _shared_suffix(first, second, limit=min(len(first), len(second)) - prefix)
+    return first[prefix : len(first) - suffix], second[prefix : len(second) - suffix]
+
+
+def _compare_window(text: str) -> str:
+    """Bounded slice of a differing core: a short one whole, a long one head and tail."""
 
     if len(text) <= OBSERVATION_COMPARE_CHARS:
         return text
@@ -191,24 +229,35 @@ def _compare_window(text: str) -> str:
 def observation_similarity(first: str, second: str) -> float:
     """Normalized Levenshtein similarity of two observations, `1.0` when identical.
 
-    Long payloads are compared over `OBSERVATION_COMPARE_CHARS` characters taken from
-    both ends, so the cost stays bounded without a shared header hiding a changing tail.
+    Only the region where the payloads differ is measured, which leaves the edit distance
+    the same as one over the whole payloads while bounding the work: a shared header or
+    footer is skipped by comparing whole slices rather than characters, and so cannot
+    hide a change between them. When that differing region is itself longer than
+    `OBSERVATION_COMPARE_CHARS`, the edit rate measured over a window of it is projected
+    across the rest, so a sampled comparison never reports a changing payload as
+    unchanged. The result is normalized by the full payload length either way, so a
+    single edit in a long result still reads as no progress.
+
     Without python-Levenshtein only byte-identical observations are comparable, so
     everything else is reported as fully distinct rather than guessed at.
     """
 
     if first == second:
         return 1.0
-    left, right = _compare_window(first), _compare_window(second)
-    if left == right:
-        return 1.0
     if levenshtein_distance is None:
         return 0.0
-    longest = max(len(left), len(right))
+    core_first, core_second = _differing_cores(first, second)
+    core_length = max(len(core_first), len(core_second))
+    left, right = _compare_window(core_first), _compare_window(core_second)
+    sampled = max(len(left), len(right))
+    distance: float = levenshtein_distance(left, right)
+    if sampled < core_length:
+        distance = distance * core_length / sampled
+    longest = max(len(first), len(second))
     # Divided once rather than subtracted from one, so a pair sitting exactly on a
     # threshold, such as seven edits over ten characters against `0.3`, is not pushed
     # past it by the rounding error of the subtraction.
-    return (longest - levenshtein_distance(left, right)) / longest
+    return (longest - distance) / longest
 
 
 def dominant_cycle(names: Sequence[str]) -> tuple[int | None, int, int | None]:
