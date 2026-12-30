@@ -396,7 +396,7 @@ Choose your evaluation method:
 - Score submitted runs against a built-in agent reliability manifest
 - Review pathologies such as premature planning, retrieval thrashing, ignored evidence, approval bypass, open proof obligations, failed checkers, and placeholder proofs
 - Compare the observed tool-call trajectory against a task's reference trajectory with exact-match, in-order recall, any-order recall, precision, and redundant-call rate
-- Detect stuck runs without a reference: repeating tool-name sequences, A-B-A-B oscillation, no-progress stalls over repeated observations, and argument thrash
+- Detect stuck runs without a reference: exact tool-call cycles, A-B-A-B oscillation, no-progress stalls over repeated observations, and argument thrash
 - Test policy proof traces where final claims must connect to policy rules, source references, proof obligations, and checker results
 - Read Pass@1 with a 95% confidence interval that clusters repeated runs of one task
 - Export run scores, leaderboard summaries, benchmark cards, claim-evidence tables, checkpoint timelines, and static HTML report bundles

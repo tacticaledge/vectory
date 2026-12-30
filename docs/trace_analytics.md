@@ -62,10 +62,6 @@ When reviewing repeated tool calls, check that each call has a recorded result. 
 
 Converted records are evidence for discovery and review. They omit `complete`, carry no approval object and use the canonical `name`, `input` and `output` event fields rather than the approval audit's shape, so `vectory trace-check` leaves them unresolved. Sampling, dropped spans and disabled content capture mean a span export is not by itself a complete decision history; add the exporter's completeness declaration and verified approvals from your application before gating a release on them. Treat the converted traces as potentially sensitive, since they can contain prompt and tool content.
 
-OTLP byte values retain their base64 representation under `bytesValue`. Review these values along with message text and tool arguments. The Judge page asks for consent before sending any promoted evaluator’s selected fields and examples to the provider, even when columns have been renamed.
+OTLP byte values retain their base64 representation under `bytesValue`. Review these values along with message text and tool arguments.
 
-For tabular datasets, the Error Analysis field picker and explicit CLI input fields use literal column names. With the default CLI field list, the Judge page resolves input, output and reference through Dataset mappings. Legacy four-field defaults retain mapped roles and optional evidence. Other older definitions use optional literal columns. New explicit column selections require evidence across the selected rows.
-
-Model calls inside tools can provide model metadata. Their prompts remain in the event list and are excluded from the top-level user input. For an event-only judge, the results table and downloads include the selected evidence as JSON. Review that evidence before sharing a download.
-
-The reference setting filters the current dataset. With literal columns it removes only the mapped reference. Review the full stored evaluator prompt before sending it because its embedded examples may contain reference answers.
+Model calls inside tools can provide model metadata. Their prompts remain in the event list and are excluded from the top-level user input. If an agent has no recorded request and its child calls contain different user messages, inspect those messages in the timeline. The input stays unset because the export cannot identify a single request.
