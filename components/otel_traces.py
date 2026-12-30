@@ -58,6 +58,7 @@ class TraceEvent(TypedDict, total=False):
     output: Any
     success: bool | None
     error: str
+    error_type: str
 
 
 class TraceRecord(TypedDict):
@@ -275,13 +276,20 @@ def _operation(attributes: dict[str, Any]) -> str | None:
     return "unknown"
 
 
-def _failure(node: SpanNode) -> str | None:
-    """Describe a failed span, as an empty string when it carried no error message."""
-    status = node["span"].get("status")
-    status = status if isinstance(status, dict) else {}
-    if _field(status, "code") not in (2, "2", "ERROR", "STATUS_CODE_ERROR"):
-        return None
-    return _as_text(_field(status, "message") or node["attributes"].get("error.type"))
+def _outcome(node: SpanNode) -> TraceEvent:
+    """Preserve the reported error type even when status is missing or contradictory."""
+    status = _mapping(node["span"].get("status"))
+    code = _field(status, "code")
+    error_type = _label(node["attributes"], "error.type")
+    outcome: TraceEvent = {}
+    if error_type:
+        outcome["error_type"] = error_type
+    if not isinstance(code, bool) and code in (1, "1", "OK", "STATUS_CODE_OK"):
+        outcome["success"] = True
+    elif code in (2, "2", "ERROR", "STATUS_CODE_ERROR") or error_type:
+        outcome["success"] = False
+        outcome["error"] = _as_text(_field(status, "message") or error_type or node["operation"])
+    return outcome
 
 
 def _entries(payload: dict, key: str) -> list:
@@ -486,10 +494,14 @@ def _base(node: SpanNode, depth: int, closing: bool = False) -> dict[str, Any]:
     }
 
 
-def _possible_replay(history: list[Turn], turns: list[tuple[str, str]]) -> int:
+def _possible_replay(history: list[Turn], turns: list[tuple[str, str]], start: int) -> int:
     """Compare only the bounded suffix of a single explicit conversation."""
     for count in range(min(len(history), len(turns)), 0, -1):
         overlap = history[-count:]
+        # Tree ordering can move a child after a reply that had not yet
+        # finished at the child's reported start. Check raw nanoseconds.
+        if any(t.moment is None or t.moment > start for t in overlap):
+            continue
         if any(t.reply for t in overlap) and [(t.role, t.content) for t in overlap] == turns[:count]:
             return count
     return 0
@@ -522,7 +534,7 @@ def _opening_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
     turns = [(message["role"], message["content"]) for message in inputs]
     # Preserve every input. A match is only a hint for reviewers.
     recorded = history.setdefault(conversation, []) if turns and conversation and start is not None else []
-    overlap = _possible_replay(recorded, turns) if recorded else 0
+    overlap = _possible_replay(recorded, turns, start) if recorded and start is not None else 0
     for index, (role, content) in enumerate(turns):
         event = {"type": "message", "role": role, "content": content, **_base(node, depth)}
         if legacy and role == "unknown":
@@ -547,19 +559,15 @@ def _closing_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
     """
     attributes = node["attributes"]
     operation = node["operation"]
-    failure = _failure(node)
+    outcome = _outcome(node)
     if operation == TOOL_OPERATION:
         result = {
             "type": "tool_result",
             "id": _label(attributes, "gen_ai.tool.call.id"),
             "output": _decode(attributes.get("gen_ai.tool.call.result")),
-            "success": False if failure is not None else None,
+            "success": None,
+            **outcome,
         }
-        code = _mapping(node["span"].get("status")).get("code")
-        if not isinstance(code, bool) and code in (1, "1", "OK", "STATUS_CODE_OK"):
-            result["success"] = True
-        if failure is not None:
-            result["error"] = failure or TOOL_OPERATION
         return [{**result, **_base(node, depth, closing=True)}]
     span_name = _label(node["span"], "name")
     outputs = _messages(_first(attributes, "gen_ai.output.messages", "gen_ai.completion"))
@@ -576,8 +584,7 @@ def _closing_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
         metadata = {k: v for k, v in message.items() if k not in ("role", "content")}
         if metadata:
             event["message_metadata"] = metadata
-        if failure is not None:
-            event.update(success=False, error=failure or operation)
+        event.update(outcome)
         event["operation"] = operation
         reasons = _decode(attributes.get("gen_ai.response.finish_reasons"))
         if reasons:

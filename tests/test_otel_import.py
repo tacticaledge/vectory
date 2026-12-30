@@ -128,6 +128,38 @@ def test_failed_tool_span_records_the_reported_error():
     assert result["output"] is None
 
 
+@pytest.mark.parametrize("operation", ["execute_tool", "chat"])
+@pytest.mark.parametrize("code, expected", [(None, False), (0, False), (1, True), (2, False)])
+def test_error_type_is_preserved_and_explicit_status_takes_precedence(operation, code, expected):
+    status = {"code": code} if code is not None else None
+    item = span("failure", end=10, status=status, **{
+        "gen_ai.operation.name": operation, "error.type": "TimeoutError",
+        "gen_ai.output.messages": messages("assistant", "Done"),
+    })
+    record = convert_otel_spans([item])[0]
+    result = record["events"][-1]
+    assert result["error_type"] == "TimeoutError"
+    assert result["success"] is expected
+    assert result.get("error") == (None if expected else "TimeoutError")
+    if operation == "chat":
+        assert record["output"] == ("Done" if expected else None)
+
+
+@pytest.mark.parametrize("start, replay", [(10, None), (16, "past")])
+def test_replay_uses_reported_times_even_when_parent_shifts_child_order(start, replay):
+    shared = {"gen_ai.operation.name": "chat", "gen_ai.conversation.id": "same"}
+    turn = messages("assistant", "Order pending")
+    past = span("past", start=1, end=15, **shared, **{"gen_ai.output.messages": turn})
+    parent = span("agent", start=20, end=40, **{"gen_ai.operation.name": "invoke_agent"})
+    child = span("child", parent="agent", start=start, end=30, **shared,
+                 **{"gen_ai.input.messages": turn})
+    for spans in ([past, parent, child], [child, parent, past]):
+        events = convert_otel_spans(spans)[0]["events"]
+        captured, = [e for e in events if e["span_id"] == "child" and "output_index" not in e]
+        assert captured["content"] == "Order pending"
+        assert captured.get("possible_replay_of_span") == replay
+
+
 def test_missing_token_usage_stays_unknown():
     partial = span("d1", **{"gen_ai.operation.name": "chat", "gen_ai.request.model": "demo-v1",
                             "gen_ai.usage.input_tokens": 120,
