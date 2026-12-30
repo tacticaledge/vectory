@@ -22,7 +22,7 @@ from components.evaluators.llm_judge import (
     summarize_usage,
 )
 from components.eval_workflow import validate_evaluator_definition
-from components.eval_workflow.promotion import approved_batch, evaluator_binding, promoted_consent_key, promoted_input, result_evidence
+from components.eval_workflow.promotion import approved_batch, evaluator_binding, project_batch, promoted_consent_key, result_evidence
 from components.provider_ui import PROVIDERS, provider_credentials, provider_label
 from components.ui import (
     inject_custom_css,
@@ -132,9 +132,11 @@ if data_source_type == DataSourceType.TABULAR:
             uploaded_evaluator_id = uploaded_definition["evaluator_id"]
             upload_digest = hashlib.sha256(uploaded_bytes).hexdigest()
             st.caption(f"Imported evaluator SHA-256: {upload_digest}")
+            with st.expander("Imported prompt and examples"):
+                st.code(uploaded_definition["prompt"], language=None)
+                st.json(uploaded_definition.get("expert_examples", []))
             import_approved = st.checkbox(
-                "I reviewed this imported evaluator prompt and approve sending selected records "
-                "and embedded expert examples to the chosen model provider.",
+                "I reviewed the imported evaluator and want it available for selection.",
                 key=f"approve-imported-evaluator-{upload_digest}",
             )
             if import_approved:
@@ -381,20 +383,26 @@ if selected_promoted_evaluator:
                 "may still include references. Review them in Advanced Settings before sharing.")
     st.warning(f"Review the prompt in Advanced Settings. Selected fields and expert examples can include "
                f"private messages and tool arguments. Confirm you can share them with {provider} ({model}).")
+    try:
+        projected_inputs = project_batch(eval_df, selected_promoted_evaluator, mapping_dict, include_reference)
+    except (ValueError, TypeError) as error:
+        st.error(f"Cannot prepare judge evidence. {error}")
+        st.stop()
+    with st.expander("Preview selected evidence before sending"):
+        st.code(selected_promoted_evaluator["prompt"], language=None)
+        st.download_button("Inspect all selected rows locally", "\n".join(projected_inputs),
+                           file_name="judge-evidence.jsonl", mime="application/x-ndjson")
+        preview_index = st.number_input("Preview row", min_value=1, max_value=len(projected_inputs), value=1)
+        st.code(projected_inputs[preview_index - 1], language="json")
     consent_key = promoted_consent_key(provider, model, selected_promoted_evaluator, mapping_dict,
-                               include_reference, eval_df.to_json(orient="records"))
+                                       include_reference, projected_inputs)
     if not st.checkbox(f"Send selected fields from {len(eval_df)} rows and expert examples to this provider", key=consent_key):
         st.stop()
 
 
 def judge_batch(frame):
     if selected_promoted_evaluator:
-        records = json.loads(frame.to_json(orient="records"))
-        inputs = [promoted_input(row, selected_promoted_evaluator["input_fields"],
-                                 mapping_dict, include_reference,
-                                 binding=evaluator_binding(selected_promoted_evaluator))
-                  for row in records]
-        return [""] * len(inputs), None, inputs
+        return [""] * len(projected_inputs), None, projected_inputs
     return (
         frame[mapping_dict["output"]].astype(str).tolist(),
         frame[mapping_dict["expected"]].astype(str).tolist() if mapping_dict.get("expected") else None,

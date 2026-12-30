@@ -1088,18 +1088,32 @@ def test_portable_binding_survives_export_and_changes_provider_approval():
 
 def test_expanding_the_review_batch_requires_fresh_consent():
     import pandas as pd
-    from components.eval_workflow.promotion import approved_batch, promoted_consent_key
+    from components.eval_workflow.promotion import approved_batch, project_batch, promoted_consent_key
 
     frame = pd.DataFrame({"events": [["one"], ["two"]]})
 
     def key(size):
-        rows = approved_batch(frame, size).to_json(orient="records")
-        return promoted_consent_key("provider", "model", {"input_fields": ["events"]}, {}, False, rows)
+        definition = {"input_fields": ["events"], "input_binding": "columns"}
+        rows = project_batch(approved_batch(frame, size), definition, {}, False)
+        return promoted_consent_key("provider", "model", definition, {}, False, rows)
 
     first, both = key(1), key(2)
     assert first != both
     frame.at[1, "events"] = ["replacement"]
     assert first == key(1) and both != key(2)
+
+
+def test_provider_preview_preserves_numeric_evidence_and_rejects_missing_cells():
+    import pandas as pd
+    from components.eval_workflow.promotion import project_batch
+
+    value = 0.12345678901234566
+    definition = {"input_fields": ["score"], "input_binding": "columns"}
+    frame = pd.DataFrame({"score": [value], "private": ["other"]})
+    assert json.loads(project_batch(frame, definition, {}, False)[0]) == {"score": value}
+    frame.loc[0, "score"] = float("nan")
+    with pytest.raises(ValueError, match="Missing selected"):
+        project_batch(frame, definition, {}, False)
 
 
 if __name__ == "__main__":

@@ -83,6 +83,16 @@ def promoted_input(record, fields, mapping, include_reference=True, *, binding="
     return json.dumps(values, ensure_ascii=False, default=str, allow_nan=False)
 
 
+def project_batch(frame, definition, mapping, include_reference):
+    """Prepare the exact evidence once, preserving floats and treating missing cells as null."""
+    if not frame.columns.is_unique:
+        raise ValueError("Select a dataset with unique column names before judging.")
+    rows = frame.astype(object).where(frame.notna(), None).to_dict(orient="records")
+    binding = evaluator_binding(definition)
+    return [promoted_input(row, definition["input_fields"], mapping, include_reference,
+                           binding=binding) for row in rows]
+
+
 def _slugify(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", value.casefold()).strip("-")
     return slug or "failure-mode"
