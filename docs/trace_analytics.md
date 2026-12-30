@@ -65,3 +65,22 @@ Converted records are evidence for discovery and review. They omit `complete`, c
 OTLP byte values retain their base64 representation under `bytesValue`. Review these values along with message text and tool arguments.
 
 Model calls inside tools can provide model metadata. Their prompts remain in the event list and are excluded from the top-level user input. If an agent has no recorded request and its child calls contain different user messages, inspect those messages in the timeline. The input stays unset because the export cannot identify a single request.
+
+## Learn from refund approval failures
+
+Use trusted, ordered JSONL logs from your application. Give each scenario a stable, nonblank `trace_id`. The exporter must attest to complete history and capture structured customer decisions, refund arguments and matching tool results. A span export by itself cannot provide this assurance.
+
+```bash
+vectory trace-learn discovery.jsonl > proposals.json
+vectory trace-learn discovery.jsonl --baseline previous.jsonl --candidate proposed.jsonl
+```
+
+For example, two recorded refunds may have been dispatched before the customer replied. Inspect the original traces with `vectory trace-check`. If both show that problem, the draft suggests requiring structured approval before dispatch. The other templates cover a change to any approved argument, withdrawal, and a further refund call without intervening approval, including one for a different order. Count each distinct trace once per reason. The report contains fixed guidance and counts, with no IDs, arguments or customer messages. It cannot change a prompt or execute a refund.
+
+A draft needs at least two eligible examples for the same reason. Incomplete history, invalid events, unknown approvals, missing results, tool errors and traces with no refund are excluded. Duplicate IDs after trimming invalidate a CLI export. Counts describe the file you supplied. Inspect the sample selection before drawing conclusions about frequency.
+
+Test your proposed change in a sandbox with simulated tools. Record the old and new agent on the same fresh scenarios. Include failures and successful controls. Use identical IDs for matching cases between runs and different IDs from discovery. IDs alone cannot prove independence. Check that prompts and conditions match and that no discovery example was relabeled for testing.
+
+The comparison pairs refund attempts by position and requires identical argument digests. A changed scope, added or removed call, or missing evidence makes a case unresolved. For example, preventing an unsafe call may be the correct behavior. If it disappears, review that outcome separately. A regression means a newly failed attempt or a different failure reason at that position. Counters can overlap. A fix requires the entire previously affected trace to pass.
+
+Each draft must fix at least one affected held-out case, preserve a passing baseline control and leave no failures, regressions or unresolved pairs for the result to be `ready_for_human_review`. Evaluate business outcomes and side effects separately. This check covers refund approval only. Exit code 0 means discovery finished or all comparisons reached human review. Code 1 means a comparison needs work. Code 2 indicates invalid inputs, mismatched or overlapping IDs, or a comparison without a draft.
