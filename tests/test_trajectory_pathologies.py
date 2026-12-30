@@ -3,7 +3,6 @@ Tests for loop, oscillation, stall, and thrash detection over tool-call trajecto
 """
 
 import importlib.util
-import time
 from pathlib import Path
 
 import pandas as pd
@@ -357,7 +356,7 @@ def test_a_payload_that_grew_well_past_the_other_is_not_a_stall():
     first = "A" + "m" * 10_000 + "Z"
     second = "B" + "m" * 30_000 + "Y"
 
-    assert observation_similarity(first, second) < 0.5
+    assert observation_similarity(first, second) is None
 
     report = detect_trajectory_pathologies(_observations(first, second))
 
@@ -374,7 +373,7 @@ def test_long_results_with_different_middles_are_not_a_stall():
     second = "B" + edge + "n" * 9_500 + edge + "Y"
 
     assert len(first) == len(second) == 10_002
-    assert observation_similarity(first, second) < 0.5
+    assert observation_similarity(first, second) is None
 
     report = detect_trajectory_pathologies(_observations(first, second))
 
@@ -437,40 +436,66 @@ def test_the_documented_example_reports_the_documented_codes():
     assert report.codes == ["tool_loop", "no_progress_stall", "argument_thrash"]
 
 
-def test_comparing_two_large_payloads_stays_bounded():
-    # Skipping shared ends must not turn into a per-character scan of a large result.
+def test_comparing_two_large_payloads_stays_bounded(monkeypatch):
+    calls = []
+    original = trajectory_pathology.levenshtein_distance
+
+    def measure(left, right, *, score_cutoff):
+        calls.append((len(left), len(right), score_cutoff))
+        return original(left, right, score_cutoff=score_cutoff)
+
+    monkeypatch.setattr(trajectory_pathology, "levenshtein_distance", measure)
     shared = "line of output\n" * 20_000
-    first, second = shared + "a" + shared, shared + "b" + shared
-
-    started = time.perf_counter()
-    similarity = observation_similarity(first, second)
-    elapsed = time.perf_counter() - started
-
-    assert similarity > 0.95
-    assert elapsed < 0.5
-
-    # Payloads that differ at both ends share no ends to skip, so the whole payload is
-    # the differing region and the cutoff from the work budget has to bound it.
-    grown_first, grown_second = "A" + "m" * 300_000 + "Z", "B" + "m" * 900_000 + "Y"
-
-    started = time.perf_counter()
-    grown_similarity = observation_similarity(grown_first, grown_second)
-    elapsed = time.perf_counter() - started
-
-    assert grown_similarity < 0.95
-    assert elapsed < 0.5
+    # Single substitutions are exact from the length bounds alone.
+    assert observation_similarity(shared + "a" + shared, shared + "b" + shared) > 0.95
+    assert not calls
+    assert observation_similarity(shared + "ab" + shared, shared + "cd" + shared) > 0.95
+    assert calls.pop() == (2, 2, 2)
+    first, second = "a" * 300_000, "b" * 300_000
+    assert observation_similarity(first, second) is None
+    assert calls == [(300_000, 300_000, trajectory_pathology.OBSERVATION_COMPARE_CELLS // 300_000)]
 
 
-def test_a_region_too_large_for_the_work_budget_is_reported_as_distinct(monkeypatch):
-    # With a budget this small the comparison cannot afford a single edit, so the pair is
-    # indeterminate and reported as distinct rather than guessed at.
-    monkeypatch.setattr(trajectory_pathology, "OBSERVATION_COMPARE_CELLS", 4)
+@pytest.mark.parametrize("budget", [4, 100])
+def test_unresolved_stalls_reach_exports_and_cli(monkeypatch, capsys, budget):
+    monkeypatch.setattr(trajectory_pathology, "OBSERVATION_COMPARE_CELLS", budget)
+    first, second = "a" * 100, "b" + "a" * 98 + "c"
+    assert observation_similarity(first, second) is None
+    assert observation_similarity(first, first) == 1.0
+    run = _fixture_runs()["research.search_converges.001.run_0"]
+    run = run.model_copy(update={"events": [normalize_event(e) for e in _observations(first, second)]})
+    score = score_run(_loop_task(run.task_id), run)
+    for row in (score.facts, score_rows([score])[0]):
+        assert row["stall_unknown_pairs"] == 1
+        assert row["stall_score"] is None
+        assert row["stalled"] is None
+        assert "no_progress_stall" not in row["trajectory_pathologies"]
+    _load_runner_module()._print_summary([score], pd.DataFrame())
+    assert "Inconclusive stall verdicts: 1" in capsys.readouterr().out
 
-    # Differing at both ends leaves all ten characters as the region to compare, which
-    # is wider than the patched budget allows even though only two characters changed.
-    assert observation_similarity("abcdefghij", "Xbcdefghiy") == 0.0
-    # Byte-identical payloads need no measurement at all, budget or no budget.
-    assert observation_similarity("abcdefghij", "abcdefghij") == pytest.approx(1.0)
+
+def test_bounds_can_decide_stalls_without_exact_scores(monkeypatch):
+    monkeypatch.setattr(trajectory_pathology, "OBSERVATION_COMPARE_CELLS", 100)
+    first, second = "a" * 100, "b" + "a" * 98 + "c"
+    for observations, expected in [
+        ((first, second, second, second), True),
+        ((first, second, "z"), False),  # at most half, exactly on threshold
+        ((first, second, second), None),
+    ]:
+        report = detect_trajectory_pathologies(_observations(*observations))
+        assert report.stall_unknown_pairs == 1
+        assert report.stall_score is None
+        assert report.stalled is expected
+        assert ("no_progress_stall" in report.codes) == (expected is True)
+    # At least two edits, so similarity cannot strictly exceed 0.98.
+    report = detect_trajectory_pathologies(
+        _observations(first, second), thresholds=PathologyThresholds(stall_similarity=0.98)
+    )
+    assert report.stall_unknown_pairs == 0
+    assert report.stall_score == 0.0
+    # Even replacing the whole core would leave the observations similar.
+    report = detect_trajectory_pathologies(_observations("x" * 3000 + first, "x" * 3000 + second))
+    assert report.stall_score == 1.0
 
 
 def test_a_similarity_sitting_exactly_on_the_threshold_is_not_a_stall():
@@ -556,31 +581,30 @@ def test_fixture_traces_separate_a_stuck_run_from_a_grounded_one():
     assert grounded.codes == []
 
 
-def test_detectors_complete_quickly_on_a_five_hundred_step_trace():
+def test_detectors_cover_a_five_hundred_step_trace():
     trace = []
     for step in range(500):
         trace.append({"type": "tool_call", "name": f"tool_{step % 7}", "input": {"step": step}})
         trace.append({"type": "tool_result", "output": f"result {step} " + "x" * 400})
 
-    started = time.perf_counter()
     report = detect_trajectory_pathologies(trace)
-    elapsed = time.perf_counter() - started
 
     assert report.total_calls == 500
     assert report.observations == 500
-    assert elapsed < 1.0
+    assert report.stalled_steps == 499
 
 
 def test_a_long_trace_without_any_repeat_stays_the_cheap_case():
-    # The cycle scan touches each position once per scanned period, so a long trace that
-    # never repeats a call must not cost more than a short one that loops.
-    names = [f"tool_{step}" for step in range(4000)]
+    class CountedNames(list):
+        reads = 0
 
-    started = time.perf_counter()
+        def __getitem__(self, key):
+            self.reads += 1
+            return super().__getitem__(key)
+
+    names = CountedNames(f"tool_{step}" for step in range(4000))
     assert dominant_cycle(names) == (None, 0, None)
-    elapsed = time.perf_counter() - started
-
-    assert elapsed < 1.0
+    assert 0 < names.reads <= 2 * MAX_CYCLE_PERIOD * len(names)
 
 
 def _loop_task(task_id):

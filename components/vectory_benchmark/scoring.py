@@ -352,6 +352,10 @@ def _trajectory_facts(task: BenchmarkTask, run: AgentRun) -> dict[str, Any]:
         "cycle_start": pathologies.cycle_start,
         "oscillation_count": pathologies.oscillations,
         "stall_score": pathologies.stall_score,
+        "stalled": pathologies.stalled,
+        "stalled_steps": pathologies.stalled_steps,
+        "stall_unknown_pairs": pathologies.stall_unknown_pairs,
+        "observations": pathologies.observations,
         "thrash_rate": pathologies.thrash_rate,
         "trajectory_pathologies": ",".join(pathologies.codes),
     }

@@ -23,7 +23,7 @@ Four pathologies are counted, every one of them deterministic and offline:
   metrics report as `redundant_call_rate`, taken from the same shared count and given a
   verdict here, so the two reported names cannot drift apart.
 
-Each count comes with a boolean verdict. A verdict flips when its count or rate goes
+A stall verdict can be unknown if comparisons exceed the work budget. A verdict flips when its count or rate goes
 strictly past the configured threshold, so a trace sitting exactly on a threshold is not
 flagged. Verdicts compare the exact fraction while the reported rates are rounded for
 presentation, so rounding can never decide a verdict. The defaults live on
@@ -106,12 +106,13 @@ class TrajectoryPathologyReport(BaseModel):
     oscillations: int = Field(ge=0)
     observations: int = Field(ge=0)
     stalled_steps: int = Field(ge=0)
-    stall_score: float = Field(ge=0.0, le=1.0)
+    stall_unknown_pairs: int = Field(ge=0)
+    stall_score: float | None = Field(ge=0.0, le=1.0)
     thrash_pairs: int = Field(ge=0)
     thrash_rate: float = Field(ge=0.0, le=1.0)
     looping: bool
     oscillating: bool
-    stalled: bool
+    stalled: bool | None
     thrashing: bool
 
     @property
@@ -216,54 +217,31 @@ def _differing_cores(first: str, second: str) -> tuple[str, str]:
     return first[prefix : len(first) - suffix], second[prefix : len(second) - suffix]
 
 
-def _bounded_core_distance(core_first: str, core_second: str) -> float | None:
-    """Exact edit distance between two differing cores, or `None` beyond the work budget.
-
-    The distance is measured under a cutoff, which keeps the comparison banded and so
-    holds the work to `OBSERVATION_COMPARE_CELLS` however long the payloads are. A pair
-    whose distance runs past that cutoff never gets an exact figure, so it is reported as
-    indeterminate rather than estimated: the only thing known about it is that it is at
-    least the cutoff apart, which is already far too distant to read as a stall.
-    """
-
-    cutoff = OBSERVATION_COMPARE_CELLS // max(len(core_first), len(core_second), 1)
-    if cutoff < 1:
-        return None
-    distance = levenshtein_distance(core_first, core_second, score_cutoff=cutoff)
-    # Past the cutoff the library reports `cutoff + 1`, a lower bound rather than a
-    # distance, which must never be normalized into a similarity.
-    return None if distance > cutoff else float(distance)
-
-
-def observation_similarity(first: str, second: str) -> float:
-    """Normalized Levenshtein similarity of two observations, `1.0` when identical.
-
-    Only the region where the payloads differ is measured, which leaves the edit distance
-    the same as one over the whole payloads while bounding the work: a shared header or
-    footer is skipped by comparing whole slices rather than characters, and so cannot
-    hide a change between them. The distance over that region is always exact, measured
-    under the cutoff :func:`_bounded_core_distance` derives from the work budget, so no
-    sample of a long payload is ever extrapolated into a similarity: a pair too distant
-    to measure within the budget is reported as fully distinct instead. The result is
-    normalized by the full payload length, so a single edit in a long result still reads
-    as no progress.
-
-    Without python-Levenshtein only byte-identical observations are comparable, so
-    everything else is reported as fully distinct rather than guessed at.
-    """
-
+def _similarity_bounds(first: str, second: str) -> tuple[float, float]:
+    """Bound similarity without treating the cutoff sentinel as an exact distance."""
     if first == second:
-        return 1.0
-    if levenshtein_distance is None:
-        return 0.0
-    distance = _bounded_core_distance(*_differing_cores(first, second))
-    if distance is None:
-        return 0.0
+        return 1.0, 1.0
+    left, right = _differing_cores(first, second)
     longest = max(len(first), len(second))
-    # Divided once rather than subtracted from one, so a pair sitting exactly on a
-    # threshold, such as seven edits over ten characters against `0.3`, is not pushed
-    # past it by the rounding error of the subtraction.
-    return (longest - distance) / longest
+    # Replacing the entire differing region always suffices. A length change
+    # requires at least that many edits, and distinct strings need at least one.
+    most = max(len(left), len(right))
+    least = max(1, abs(len(left) - len(right)))
+    cutoff = min(most, OBSERVATION_COMPARE_CELLS // most)
+    if least < most and least <= cutoff and levenshtein_distance is not None:
+        distance = levenshtein_distance(left, right, score_cutoff=cutoff)
+        if distance <= cutoff:
+            least = most = distance
+        else:
+            least = cutoff + 1
+    # Divide once to preserve strict comparisons at decimal thresholds.
+    return (longest - most) / longest, (longest - least) / longest
+
+
+def observation_similarity(first: str, second: str) -> float | None:
+    """Return exact normalized Levenshtein similarity, or None if unresolved."""
+    low, high = _similarity_bounds(first, second)
+    return low if low == high else None
 
 
 def dominant_cycle(names: Sequence[str]) -> tuple[int | None, int, int | None]:
@@ -310,25 +288,17 @@ def count_oscillations(signatures: Sequence[ToolCall]) -> int:
     )
 
 
-def stall_score(observations: Sequence[str], *, similarity: float) -> tuple[int, float]:
-    """Return `(stalled steps, stall score)` over consecutive observation pairs.
-
-    The score is the exact, unrounded fraction of consecutive pairs that carried no new
-    information, so a caller comparing it with a threshold is never thrown off by
-    presentation rounding. A trace with fewer than two observations scores `0.0`, having
-    no pair to compare.
-    """
-
-    pairs = len(observations) - 1
-    if pairs < 1:
-        return 0, 0.0
-    stalled = sum(
-        1
-        for index in range(pairs)
-        if observations[index] == observations[index + 1]
-        or observation_similarity(observations[index], observations[index + 1]) > similarity
-    )
-    return stalled, stalled / pairs
+def _stall_counts(observations: Sequence[str], *, similarity: float) -> tuple[int, int]:
+    """Count confirmed stalls and comparisons that could go either way."""
+    stalled = unknown = 0
+    for index in range(1, len(observations)):
+        first, second = observations[index - 1], observations[index]
+        low, high = _similarity_bounds(first, second)
+        if first == second or low > similarity:
+            stalled += 1
+        elif high > similarity:
+            unknown += 1
+    return stalled, unknown
 
 
 def detect_trajectory_pathologies(
@@ -371,7 +341,15 @@ def pathologies_from_calls(
     names = [tool for tool, _ in calls]
     period, repetitions, start = dominant_cycle(names)
     oscillations = count_oscillations(calls)
-    stalled_steps, score = stall_score(observations, similarity=limits.stall_similarity)
+    stalled_steps, unknown = _stall_counts(observations, similarity=limits.stall_similarity)
+    pairs = len(observations) - 1
+    low = stalled_steps / pairs if pairs > 0 else 0.0
+    high = (stalled_steps + unknown) / pairs if pairs > 0 else 0.0
+    stalled = None
+    if low > limits.max_stall_score:
+        stalled = True
+    elif high <= limits.max_stall_score:
+        stalled = False
     # The same canonical duplicate count the reference-based metrics report as
     # `redundant_call_rate`, read here as a pathology with a verdict attached.
     thrash_pairs = redundant_call_count(calls)
@@ -387,11 +365,12 @@ def pathologies_from_calls(
         oscillations=oscillations,
         observations=len(observations),
         stalled_steps=stalled_steps,
-        stall_score=round(score, 4),
+        stall_unknown_pairs=unknown,
+        stall_score=None if unknown else round(low, 4),
         thrash_pairs=thrash_pairs,
         thrash_rate=round(thrash_rate, 4),
         looping=repetitions > limits.max_cycle_repetitions,
         oscillating=oscillations > limits.max_oscillations,
-        stalled=score > limits.max_stall_score,
+        stalled=stalled,
         thrashing=thrash_rate > limits.max_thrash_rate,
     )

@@ -94,6 +94,14 @@ def _print_summary(scores, leaderboard) -> None:
         detections = ", ".join(f"{code}: {count}" for code, count in sorted(loop_counts.items()))
         print(f"Trajectory pathologies: {detections or 'none detected'}")
 
+        unknown = sum(score.facts.get("stall_unknown_pairs", 0) for score in scores)
+        if unknown:
+            unresolved = sum(
+                score.facts.get("stall_unknown_pairs", 0) > 0 and score.facts.get("stalled") is None
+                for score in scores
+            )
+            print(f"Unclassified observation pairs: {unknown}. Inconclusive stall verdicts: {unresolved}.")
+
     in_order_recalls = [
         score.facts["trajectory_in_order_recall"]
         for score in scores
