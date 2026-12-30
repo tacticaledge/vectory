@@ -45,7 +45,7 @@ def run(args):
         raise ValueError("The converted traces must be written to a different path")
     payload = _payload(args.input)
     # Reject a file that mixes span payloads with ordinary records before anything is
-    # written, the same rule the Dataset upload applies, since converting it would
+    # written, since converting it would
     # drop the ordinary records without saying so.
     if not check_span_payloads(payload if isinstance(payload, list) else [payload]):
         raise ValueError("Expected an OTLP span export with trace and span IDs and span fields")

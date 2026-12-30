@@ -56,6 +56,8 @@ Each record carries `trace_id`, the `model` the spans reported, the latest user 
 
 A call that reported neither `gen_ai.usage.input_tokens` nor `gen_ai.usage.output_tokens`, or only one of them, keeps `"usage": null` rather than a zero. The record's `usage` totals only the calls that reported both and states `calls_without_usage`, so a partly instrumented trace is read as a lower bound instead of a complete cost. A trace in which no call reported usage has `"usage": null`.
 
+Native span events are nested under `span_events` on the first closing event of each retained span. Review these for sensitive content, including exception details, before sharing a workspace.
+
 When reviewing repeated tool calls, check that each call has a recorded result. The [stall diagnostic](vectory_benchmark.md#loop-oscillation-and-stall-detection) compares consecutive result positions. A result with no payload leaves the comparison unresolved. If an exporter drops the entire result event, the diagnostic sees only the surrounding results. Verify the original spans before concluding the agent stopped making progress.
 
 Converted records are evidence for discovery and review. They omit `complete`, carry no approval object and use the canonical `name`, `input` and `output` event fields rather than the approval audit's shape, so `vectory trace-check` leaves them unresolved. Sampling, dropped spans and disabled content capture mean a span export is not by itself a complete decision history; add the exporter's completeness declaration and verified approvals from your application before gating a release on them. Treat the converted traces as potentially sensitive, since they can contain prompt and tool content.

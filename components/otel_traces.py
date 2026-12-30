@@ -59,6 +59,7 @@ class TraceEvent(TypedDict, total=False):
     success: bool | None
     error: str
     error_type: str
+    span_events: list[dict[str, Any]]
 
 
 class TraceRecord(TypedDict):
@@ -98,6 +99,7 @@ class Turn(NamedTuple):
     span_id: str
     moment: int | None
     conversation: str | None
+    identity: str
 
 
 def _integer(value: Any) -> int | None:
@@ -228,8 +230,8 @@ def _messages(value: Any) -> list[dict[str, Any]]:
             messages.append({
                 "role": role.strip().casefold() if isinstance(role, str) and role.strip() else "unknown",
                 "content": content,
-                **{key: item[key] for key in ("index", "choice_index", "finish_reason", "name", "tool_call_id", "parts", "tool_calls", "function_call", "finishReason")
-                   if isinstance(item, dict) and key in item},
+                **({k: v for k, v in item.items() if k not in ("role", "content")}
+                   if isinstance(item, dict) else {}),
             })
     return messages
 
@@ -256,6 +258,8 @@ def _timestamp(value: Any) -> str | None:
         moment = datetime.fromtimestamp(seconds, timezone.utc)
     except (OSError, OverflowError, ValueError):
         return None
+    if remainder % 1000:
+        return f"{moment.strftime('%Y-%m-%dT%H:%M:%S')}.{remainder:09d}Z"
     return moment.replace(microsecond=remainder // 1000).isoformat().replace("+00:00", "Z")
 
 
@@ -299,6 +303,14 @@ def _entries(payload: dict, key: str) -> list:
     return entries
 
 
+def _container_key(payload: dict) -> str | None:
+    """Aliases are alternative formats. Never guess between sibling containers."""
+    keys = [key for key in (*SPAN_KEYS, "spans") if key in payload]
+    if len(keys) > 1 or (keys and _is_span(payload)):
+        raise ValueError("Ambiguous OTLP envelope: use one container per level")
+    return keys[0] if keys else None
+
+
 def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
     """Yield spans and resource attributes without dropping malformed siblings."""
     if isinstance(payload, list):
@@ -306,15 +318,17 @@ def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
             yield from _iter_spans(item, resource)
         return
     if isinstance(payload, dict):
-        for key in SPAN_KEYS:
-            if key in payload:
-                for entry in _entries(payload, key):
-                    attributes = resource
-                    if key in ("resourceSpans", "resource_spans"):
-                        attributes = _attributes(_mapping(entry.get("resource")).get("attributes"))
-                    yield from _iter_spans(entry, attributes)
-                return
-        if "spans" in payload:
+        if any(k in payload for k in RECORD_FIELDS) or ("events" in payload and not _is_span(payload)):
+            raise ValueError("Input mixes OTLP span payloads with evaluation records")
+        key = _container_key(payload)
+        if key in SPAN_KEYS:
+            for entry in _entries(payload, key):
+                attributes = resource
+                if key in ("resourceSpans", "resource_spans"):
+                    attributes = _attributes(_mapping(entry.get("resource")).get("attributes"))
+                yield from _iter_spans(entry, attributes)
+            return
+        if key == "spans":
             for span in _entries(payload, "spans"):
                 if not _is_span(span):
                     raise ValueError("Invalid OTLP span in spans array")
@@ -326,6 +340,10 @@ def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
     raise ValueError("Expected an OTLP container or a span with trace and span IDs and span fields")
 
 
+RECORD_FIELDS = ("input", "output", "expected", "prompt", "response",
+                 "question", "answer", "reference", "messages")
+
+
 def _is_span(payload: Any) -> bool:
     """True for one OTLP span: a span id and a trace id beside a span's own fields.
 
@@ -333,6 +351,7 @@ def _is_span(payload: Any) -> bool:
     not an export, so the span shape has to be present before the importer claims it.
     """
     return (isinstance(payload, dict)
+            and not any(k in payload for k in RECORD_FIELDS)
             and all(isinstance(value, str) and value.strip() for value in (
                 _field(payload, "spanId", "span_id"), _field(payload, "traceId", "trace_id")))
             and any(_integer(payload.get(key)) is not None for key in SPAN_FIELDS))
@@ -356,16 +375,19 @@ def is_span_payload(payload: Any) -> bool:
         return False
     # Embedded spans are evidence belonging to that evaluation row. Only
     # auto-convert actual OTLP envelopes and standalone spans.
-    if any(k in payload for k in ("input", "output", "expected", "prompt", "response",
-                                  "question", "answer", "reference", "events", "messages")):
+    if any(k in payload for k in RECORD_FIELDS):
+        return False
+    if "events" in payload and not _is_span(payload):
         return False
     envelope_keys = {*SPAN_KEYS, "spans", "resource", "scope", "schemaUrl", "schema_url",
                      "instrumentationLibrary", "instrumentation_library"}
     if set(payload).difference(envelope_keys):
         return _is_span(payload)
-    for key in SPAN_KEYS:
-        if key in payload:
-            return _contains_span(payload[key])
+    if not _contains_span(payload):
+        return False
+    key = _container_key(payload)
+    if key in SPAN_KEYS:
+        return True
     spans = payload.get("spans")
     if isinstance(spans, list) and any(_is_span(span) for span in spans):
         if not all(_is_span(span) for span in spans):
@@ -494,7 +516,20 @@ def _base(node: SpanNode, depth: int, closing: bool = False) -> dict[str, Any]:
     }
 
 
-def _possible_replay(history: list[Turn], turns: list[tuple[str, str]], start: int) -> int:
+def _identity(message: dict[str, Any]) -> str:
+    """Include captured identifiers, even within a structured tool result part."""
+    fields = {key: message[key] for key in ("id", "message_id", "messageId", "tool_call_id",
+              "toolCallId", "name", "tool_calls", "function_call", "choice_index", "index") if key in message}
+    parts = message.get("parts")
+    if isinstance(parts, list) and any(
+        not isinstance(part, dict) or part.get("type") != "text" or set(part) - {"type", "content"}
+        for part in parts
+    ):
+        fields["parts"] = parts
+    return json.dumps(fields, sort_keys=True)
+
+
+def _possible_replay(history: list[Turn], turns: list[tuple[str, str, str]], start: int) -> int:
     """Compare only the bounded suffix of a single explicit conversation."""
     for count in range(min(len(history), len(turns)), 0, -1):
         overlap = history[-count:]
@@ -502,7 +537,7 @@ def _possible_replay(history: list[Turn], turns: list[tuple[str, str]], start: i
         # finished at the child's reported start. Check raw nanoseconds.
         if any(t.moment is None or t.moment > start for t in overlap):
             continue
-        if any(t.reply for t in overlap) and [(t.role, t.content) for t in overlap] == turns[:count]:
+        if any(t.reply for t in overlap) and [(t.role, t.content, t.identity) for t in overlap] == turns[:count]:
             return count
     return 0
 
@@ -531,11 +566,11 @@ def _opening_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
     raw_input = _first(attributes, "gen_ai.input.messages")
     legacy = raw_input is None
     inputs = _messages(attributes.get("gen_ai.prompt") if legacy else raw_input)
-    turns = [(message["role"], message["content"]) for message in inputs]
+    turns = [(message["role"], message["content"], _identity(message)) for message in inputs]
     # Preserve every input. A match is only a hint for reviewers.
     recorded = history.setdefault(conversation, []) if turns and conversation and start is not None else []
     overlap = _possible_replay(recorded, turns, start) if recorded and start is not None else 0
-    for index, (role, content) in enumerate(turns):
+    for index, (role, content, identity) in enumerate(turns):
         event = {"type": "message", "role": role, "content": content, **_base(node, depth)}
         if legacy and role == "unknown":
             event["legacy_prompt"] = True
@@ -545,7 +580,7 @@ def _opening_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
         if index < overlap:
             event["possible_replay_of_span"] = recorded[index - overlap].span_id
         else:
-            recorded.append(Turn(role, content, False, node["span_id"], start, conversation))
+            recorded.append(Turn(role, content, False, node["span_id"], start, conversation, identity))
         events.append(event)
     return events
 
@@ -560,7 +595,12 @@ def _closing_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
     attributes = node["attributes"]
     operation = node["operation"]
     outcome = _outcome(node)
+    # Keep native evidence on exactly one closing event. Never interpret an
+    # exception or an arbitrary native event as a user turn or a tool dispatch.
+    native = _entries(node["span"], "events") if "events" in node["span"] else []
     if operation == TOOL_OPERATION:
+        if native:
+            outcome["span_events"] = native
         result = {
             "type": "tool_result",
             "id": _label(attributes, "gen_ai.tool.call.id"),
@@ -585,6 +625,8 @@ def _closing_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
         if metadata:
             event["message_metadata"] = metadata
         event.update(outcome)
+        if index == 0 and native:
+            event["span_events"] = native
         event["operation"] = operation
         reasons = _decode(attributes.get("gen_ai.response.finish_reasons"))
         if reasons:
@@ -598,7 +640,7 @@ def _closing_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
             if (conversation and end is not None and operation in REPLY_OPERATIONS
                     and len(outputs) == 1 and _answer_text(event)):
                 history.setdefault(conversation, []).append(
-                    Turn(event["role"], content, True, node["span_id"], end, conversation))
+                    Turn(event["role"], content, True, node["span_id"], end, conversation, _identity(message)))
         events.append(event)
     return events
 
@@ -713,7 +755,8 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     answer = _answer_text(answered[0]) if len(answered) == 1 else None
     # Only pair a reply with a request from the same branch. The agent
     # may have captured the user turn on a nested chat call.
-    branch = {e["span_id"] for e in answered}
+    answer_roots = {e["span_id"] for e in answered}
+    branch = set(answer_roots)
     user_spans = set(branch)
     pending = list(branch)
     visited = set(branch)
@@ -745,13 +788,18 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     if not asked:
         asked = [e for e in candidates if e.get("legacy_prompt")]
     prompt = asked[0]["content"] if asked else None
-    if len(answered) == 1 and answered[0]["operation"] in REPLY_OPERATIONS:
+    if len(answer_roots) == 1 and answered[0]["operation"] in REPLY_OPERATIONS:
         # A chat completion answers its latest user turn. Never borrow a
         # prompt from a subcall. Agent records retain their initiating turn.
         direct = [e for e in candidates if e["span_id"] == answered[0]["span_id"]]
         turns = [e for e in direct if e.get("role") == "user"] or [e for e in direct if e.get("legacy_prompt")]
         prompt = turns[-1]["content"] if turns else None
-    elif len({e["span_id"] for e in answered}) > 1:
+    elif len(answer_roots) == 1 and asked and asked[0]["span_id"] not in answer_roots:
+        # With no outer request, distinct child prompts cannot establish
+        # which request the agent answered. Keep them all in the timeline.
+        if len({event["content"] for event in asked}) > 1:
+            prompt = None
+    elif len(answer_roots) > 1:
         prompt = None
     metadata = {
         "source": "opentelemetry",
@@ -784,8 +832,18 @@ def convert_otel_spans(payload: Any) -> list[TraceRecord]:
         if not isinstance(trace_id, str) or not trace_id.strip():
             continue
         traces.setdefault(trace_id.strip().casefold(), []).append((span, resource))
-    records = (_record(trace_id, entries) for trace_id, entries in traces.items())
-    return [record for record in records if record]
+    records = []
+    for trace_id, entries in traces.items():
+        record = _record(trace_id, entries)
+        if record:
+            # Nested JSON attributes may decode to invalid Unicode even when
+            # the outer file was valid UTF-8. Reject before exporting any rows.
+            try:
+                json.dumps(record, ensure_ascii=False).encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValueError("Invalid Unicode in captured trace evidence") from exc
+            records.append(record)
+    return records
 
 
 def summarize_import(records: list[TraceRecord]) -> dict[str, int]:
