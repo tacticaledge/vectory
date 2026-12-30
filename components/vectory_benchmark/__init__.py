@@ -17,11 +17,17 @@ from components.vectory_benchmark.trajectory import (
     tool_call_trajectory,
     trajectory_metrics,
 )
+from components.vectory_benchmark.trajectory_pathology import (
+    PathologyThresholds,
+    detect_trajectory_pathologies,
+)
 
 __all__ = [
+    "PathologyThresholds",
     "canonical_tool_call",
     "build_leaderboard",
     "detect_pathologies",
+    "detect_trajectory_pathologies",
     "evaluate_gate",
     "load_suite",
     "pass_at_k",

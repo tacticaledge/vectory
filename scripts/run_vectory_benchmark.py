@@ -84,6 +84,24 @@ def _print_summary(scores, leaderboard) -> None:
     if redundant_rates:
         print(f"Redundant tool-call rate: {sum(redundant_rates) / len(redundant_rates):.1%}")
 
+    loop_counts = Counter(
+        code
+        for score in scores
+        for code in str(score.facts.get("trajectory_pathologies") or "").split(",")
+        if code
+    )
+    if scores:
+        detections = ", ".join(f"{code}: {count}" for code, count in sorted(loop_counts.items()))
+        print(f"Trajectory pathologies: {detections or 'none detected'}")
+
+        unknown = sum(score.facts.get("stall_unknown_pairs", 0) for score in scores)
+        if unknown:
+            unresolved = sum(
+                score.facts.get("stall_unknown_pairs", 0) > 0 and score.facts.get("stalled") is None
+                for score in scores
+            )
+            print(f"Unclassified observation pairs: {unknown}. Inconclusive stall verdicts: {unresolved}.")
+
     in_order_recalls = [
         score.facts["trajectory_in_order_recall"]
         for score in scores
