@@ -189,7 +189,7 @@ A redundant-call rate says how much work repeated, not how the run got stuck. Th
 | `cycle_period`, `cycle_repetitions` | The block length whose tool-name sequence repeats back to back the most times, and how many times that block repeated. Two consecutive repeats is the structural definition of a cycle, so `[a, b, a, b, a, b]` reports period `2` with `3` repetitions, and a sequence with no back-to-back repeat reports no cycle. `cycle_start` gives the index of the call the cycle begins on. The reported cycle is the one the `looping` verdict reacts to, so the reported repeat count always explains the verdict and a short repeat cannot hide a longer block that spun more times; equal repeat counts are reported for the shortest block. Blocks longer than 50 calls are out of scope, which keeps the scan linear in the length of the trace. |
 | `oscillation_count` | A-B-A-B windows over canonical `(tool, arguments)` signatures where `A` and `B` differ. Overlapping windows count separately, so a long ping-pong between two calls scores higher than a single flip-flop. |
 | `stall_score` | Fraction of adjacent observations that are identical or exceed the configured similarity. Fewer than two observations score zero. An unresolved pair leaves the score null (blank in CSV). |
-| `observations`, `stalled_steps`, `stall_unknown_pairs` | Counts of recorded results, confirmed stalled pairs and pairs whose similarity could fall on either side of the threshold. An explicit empty output counts. Events without a result are skipped. |
+| `observations`, `stalled_steps`, `stall_unknown_pairs` | Counts of result positions, confirmed stalled pairs and unresolved pairs. An explicit empty output counts. A missing payload on a result or error leaves adjacent comparisons unresolved. Request-only calls are skipped. |
 | `stalled` | True if confirmed stalls alone exceed the limit. False if even counting every unresolved pair as stalled stays within the limit. Otherwise null. |
 | `thrash_rate` | Calls that repeat an identical earlier `(tool, arguments)` pair, divided by the total calls. Arguments are canonicalized, so the same call written with keys in a different order counts as one thrash pair. This is the same quantity as `redundant_call_rate` above, computed from the same count and reported here with a verdict and a threshold beside the other pathologies. |
 
@@ -201,7 +201,7 @@ The detector compares the differing region after stripping a shared prefix and s
 | --- | --- | --- |
 | `max_cycle_repetitions` | `2` | `looping` when the reported block repeats back to back more times than this. |
 | `max_oscillations` | `1` | `oscillating` when more A-B-A-B windows than this appear. |
-| `stall_similarity` | `0.95` | Consecutive observations above this similarity carried no new information. |
+| `stall_similarity` | `0.95` | Same-type observations above this similarity count as stalled. Exact matches always count, even at `1.0`. Different output types are distinct. |
 | `max_stall_score` | `0.5` | `stalled` when more than this fraction of consecutive observations stalled. |
 | `max_thrash_rate` | `0.25` | `thrashing` when more than this fraction of calls repeat an identical earlier call. |
 

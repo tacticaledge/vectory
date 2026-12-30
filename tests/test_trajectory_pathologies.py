@@ -19,6 +19,7 @@ from components.vectory_benchmark.trace_parser import (
 )
 from components.vectory_benchmark.trajectory_pathology import (
     MAX_CYCLE_PERIOD,
+    Observation,
     PathologyThresholds,
     count_oscillations,
     detect_trajectory_pathologies,
@@ -175,54 +176,39 @@ def test_single_observation_and_empty_trace_report_defined_values():
     assert empty.codes == []
 
 
-def test_a_result_event_without_any_payload_is_not_an_observation():
-    # Two result events that carry no payload at all are missing observations, not two
-    # identical empty ones, so they must not look like a stall.
-    missing = [
-        {"type": "tool_result", "name": "search"},
-        {"type": "tool_result", "name": "read"},
-    ]
+@pytest.mark.parametrize("missing", [
+    {"type": "tool_result"},
+    {"type": "tool_result", "content": None},
+    {"type": "tool_result", "text": None},
+    {"type": "error", "content": ""},
+])
+def test_missing_results_preserve_unknown_pairs_across_serialization(missing):
+    restored = TraceEvent(**normalize_event(missing).model_dump())
+    for gap in [missing, restored]:
+        assert observation_trail([gap, gap]) == [None, None]
+        for events in [[gap, gap], _observations("same") + [gap] + _observations("same")]:
+            run = normalize_run({"task_id": "t", "run_id": "t.run_0", "events": events})
+            for source in (events, run):
+                report = detect_trajectory_pathologies(source)
+                assert report.observations == len(events)
+                assert report.stall_unknown_pairs == len(events) - 1
+                assert report.stalled_steps == 0
+                assert report.stall_score is None
+                assert report.stalled is None
 
-    assert observation_trail(missing) == []
 
-    report = detect_trajectory_pathologies(missing)
-
-    assert report.observations == 0
-    assert report.stall_score == pytest.approx(0.0)
-    assert report.stalled is False
-
-    # The same holds on the scored path, where the events are validated into a run first.
-    run = normalize_run({"task_id": "t", "run_id": "t.run_0", "events": missing})
-
-    assert detect_trajectory_pathologies(run).observations == 0
-
-
-def test_a_result_whose_text_payload_is_null_is_not_an_observation():
-    # A null text field is a result nobody recorded, not an empty one, so two of them
-    # must not read as two identical empty observations.
-    nulls = [
-        {"type": "tool_result", "name": "search", "content": None},
-        {"type": "tool_result", "name": "read", "text": None},
-    ]
-
-    assert observation_trail(nulls) == []
-
-    report = detect_trajectory_pathologies(nulls)
-
-    assert report.observations == 0
-    assert report.stall_score == pytest.approx(0.0)
+@pytest.mark.parametrize("value, text", [(True, "true"), (42, "42"), ({"x": 1}, '{"x": 1}')])
+def test_different_result_types_are_distinct_even_when_serialized_alike(value, text):
+    report = detect_trajectory_pathologies(_observations(value, text))
+    assert report.stall_score == 0.0
     assert report.stalled is False
 
 
-def test_an_ordinary_serialization_round_trip_keeps_a_missing_result_missing():
-    # A plain `model_dump()` writes the empty default for a text field nobody set, so a
-    # missing result must not turn into an explicitly empty one just by being serialized.
-    missing = normalize_event({"type": "tool_result", "name": "search"})
-    restored = TraceEvent(**missing.model_dump())
-
-    assert observation_trail([restored, restored]) == []
-    assert detect_trajectory_pathologies([restored, restored]).stall_score == pytest.approx(0.0)
-    assert detect_trajectory_pathologies([restored, restored]).stalled is False
+def test_identical_outputs_stall_even_at_maximum_similarity_threshold():
+    report = detect_trajectory_pathologies(
+        _observations("same", "same"), thresholds=PathologyThresholds(stall_similarity=1.0)
+    )
+    assert report.stalled is True
 
 
 def test_a_tool_output_with_mixed_key_types_is_still_serialized():
@@ -230,13 +216,13 @@ def test_a_tool_output_with_mixed_key_types_is_still_serialized():
     trail = observation_trail([{"type": "tool_result", "output": {1: "one", "two": 2}}])
 
     assert len(trail) == 1
-    assert "one" in trail[0]
+    assert "one" in trail[0].text
 
 
 def test_an_explicitly_empty_result_still_counts_as_an_observation():
     empty_results = _observations("", "", "")
 
-    assert observation_trail(empty_results) == ["", "", ""]
+    assert observation_trail(empty_results) == [Observation(str, "")] * 3
 
     report = detect_trajectory_pathologies(empty_results)
 
@@ -246,10 +232,10 @@ def test_an_explicitly_empty_result_still_counts_as_an_observation():
     assert report.stalled is True
 
     # A call event carrying no output at all is the request, not an observation, so it
-    # never makes two observations around it look adjacent.
+    # leaves the surrounding observations adjacent.
     mixed = _observations("rows") + _calls("search") + _observations("rows")
 
-    assert observation_trail(mixed) == ["rows", "rows"]
+    assert observation_trail(mixed) == [Observation(str, "rows")] * 2
 
 
 def test_a_result_counts_the_same_whether_it_arrived_as_output_or_content():
@@ -258,7 +244,7 @@ def test_a_result_counts_the_same_whether_it_arrived_as_output_or_content():
     as_content = [{"type": "tool_result", "name": "search", "content": "no rows"} for _ in range(3)]
     report = detect_trajectory_pathologies(as_content)
 
-    assert observation_trail(as_content) == ["no rows"] * 3
+    assert observation_trail(as_content) == [Observation(str, "no rows")] * 3
     assert report.observations == 3
     assert report.stall_score == pytest.approx(1.0)
     assert report.stalled is True
@@ -268,11 +254,11 @@ def test_a_result_counts_the_same_whether_it_arrived_as_output_or_content():
 
     # An empty text field is the same as an absent one, since nothing tells the two apart
     # once an event has been serialized, so neither reads as a recorded result.
-    assert observation_trail([{"type": "tool_result", "name": "search", "content": ""}]) == []
-    assert observation_trail([{"type": "error", "content": ""}]) == []
-    assert observation_trail([{"type": "tool_result", "name": "search"}]) == []
+    assert observation_trail([{"type": "tool_result", "name": "search", "content": ""}]) == [None]
+    assert observation_trail([{"type": "error", "content": ""}]) == [None]
+    assert observation_trail([{"type": "tool_result", "name": "search"}]) == [None]
     # A result that came back explicitly empty as output is still an observation.
-    assert observation_trail([{"type": "tool_result", "output": ""}]) == [""]
+    assert observation_trail([{"type": "tool_result", "output": ""}]) == [Observation(str, "")]
 
 
 def test_verdicts_compare_the_exact_rate_rather_than_the_rounded_one():

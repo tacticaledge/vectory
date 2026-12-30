@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -135,86 +135,39 @@ def _stringify(value: Any) -> str:
         return str(value)
 
 
-def _observation_text(event: TraceEvent) -> str | None:
-    """Text of one observation, or `None` when the event carried no result at all.
-
-    An explicitly empty result is an observation: a tool that keeps returning nothing is
-    exactly the no-progress case the stall score is meant to catch, and an empty `output`
-    records that. An event carrying no payload at all is a different thing, an
-    observation nobody recorded, so it is skipped instead of counting as one more empty
-    result: a call event without any output is the agent's request rather than what came
-    back, and a result event with no payload says nothing about whether the run made
-    progress. An empty `content` is read as no text payload rather than as an empty
-    result, because `content` defaults to the empty string and so an absent text field
-    cannot be told from an empty one once an event has been through an ordinary
-    `model_dump()`; a diagnostic must not depend on how a trace was serialized.
-    """
-    if event.output is not None:
-        return _stringify(event.output)
-    if event.type == EventType.TOOL_CALL:
-        # Exporters that attach the result to the call instead of emitting a result event.
-        return None
-    return event.content or None
+class Observation(NamedTuple):
+    kind: type
+    text: str
 
 
-def observation_trail(source: TrajectorySource) -> list[str]:
-    """Collect observation text in order from tool results, errors, and call outputs."""
-
-    items = source.events if isinstance(source, AgentRun) else list(source)
-    texts: list[str] = []
+def observation_trail(source: TrajectorySource) -> list[Observation | None]:
+    """Keep result positions, including missing payloads, but skip request-only calls."""
+    items = source.events if isinstance(source, AgentRun) else source
+    observations: list[Observation | None] = []
     for item in items:
         if isinstance(item, ReferenceToolCall):
             continue
         event = normalize_event(item)
         if event.type not in {EventType.TOOL_RESULT, EventType.TOOL_CALL, EventType.ERROR}:
             continue
-        text = _observation_text(event)
-        if text is not None:
-            texts.append(text)
-    return texts
-
-
-def _shared_prefix(first: str, second: str) -> int:
-    """Length of the prefix both payloads share, found by halving rather than scanning."""
-
-    low, high = 0, min(len(first), len(second))
-    while low < high:
-        middle = (low + high + 1) // 2
-        if first[:middle] == second[:middle]:
-            low = middle
-        else:
-            high = middle - 1
-    return low
-
-
-def _shared_suffix(first: str, second: str, *, limit: int) -> int:
-    """Length of the suffix both payloads share, never more than `limit`.
-
-    The limit keeps the suffix from reaching back over characters the shared prefix
-    already covered, which would count one region of a payload twice.
-    """
-
-    low, high = 0, limit
-    while low < high:
-        middle = (low + high + 1) // 2
-        if first[len(first) - middle :] == second[len(second) - middle :]:
-            low = middle
-        else:
-            high = middle - 1
-    return low
+        if event.output is not None:
+            observations.append(Observation(type(event.output), _stringify(event.output)))
+        elif event.type != EventType.TOOL_CALL:
+            # Empty content is the default after serialization. Only an explicit
+            # empty output above gives evidence of a genuinely empty response.
+            observations.append(Observation(str, event.content) if event.content else None)
+    return observations
 
 
 def _differing_cores(first: str, second: str) -> tuple[str, str]:
-    """The parts of two payloads that differ, with their shared ends stripped off.
-
-    Dropping a shared prefix and a shared suffix leaves the edit distance between the two
-    payloads unchanged, so this narrows the comparison to the region that actually
-    changed instead of spending the work budget on a repeated banner.
-    """
-
-    prefix = _shared_prefix(first, second)
-    suffix = _shared_suffix(first, second, limit=min(len(first), len(second)) - prefix)
-    return first[prefix : len(first) - suffix], second[prefix : len(second) - suffix]
+    """Strip shared ends in one linear pass without copying intermediate prefixes."""
+    start = end = 0
+    limit = min(len(first), len(second))
+    while start < limit and first[start] == second[start]:
+        start += 1
+    while end < limit - start and first[-1 - end] == second[-1 - end]:
+        end += 1
+    return first[start : len(first) - end], second[start : len(second) - end]
 
 
 def _similarity_bounds(first: str, second: str) -> tuple[float, float]:
@@ -288,13 +241,18 @@ def count_oscillations(signatures: Sequence[ToolCall]) -> int:
     )
 
 
-def _stall_counts(observations: Sequence[str], *, similarity: float) -> tuple[int, int]:
+def _stall_counts(observations: Sequence[Observation | None], *, similarity: float) -> tuple[int, int]:
     """Count confirmed stalls and comparisons that could go either way."""
     stalled = unknown = 0
     for index in range(1, len(observations)):
         first, second = observations[index - 1], observations[index]
-        low, high = _similarity_bounds(first, second)
-        if first == second or low > similarity:
+        if first is None or second is None:
+            unknown += 1
+            continue
+        if first.kind is not second.kind:
+            continue
+        low, high = _similarity_bounds(first.text, second.text)
+        if first.text == second.text or low > similarity:
             stalled += 1
         elif high > similarity:
             unknown += 1
@@ -326,7 +284,7 @@ def detect_trajectory_pathologies(
 
 def pathologies_from_calls(
     calls: Sequence[ToolCall],
-    observations: Sequence[str],
+    observations: Sequence[Observation | None],
     *,
     thresholds: PathologyThresholds | None = None,
 ) -> TrajectoryPathologyReport:
