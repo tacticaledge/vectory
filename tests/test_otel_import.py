@@ -69,6 +69,43 @@ def test_nested_gen_ai_spans_convert_to_ordered_events():
     assert "complete" not in record
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("extension", ["json", "jsonl"])
+@pytest.mark.parametrize("operation", ["execute_tool", "chat"])
+def test_native_span_events_survive_once_in_review_evidence(tmp_path, capsys, wrapped, extension, operation):
+    from components.eval_workflow.trace_review import normalize_trace_segments
+
+    item = span("exception", end=5, **{
+        "gen_ai.operation.name": operation,
+        "gen_ai.output.messages": [{"role": "assistant", "content": "A"},
+                                   {"role": "assistant", "content": "B"}],
+    })
+    item["events"] = [{"name": "exception", "timeUnixNano": "3", "attributes": [
+        {"key": "exception.type", "value": {"stringValue": "LookupError"}},
+    ]}]
+    payload = {"resourceSpans": [{"scopeSpans": [{"spans": [item]}]}]} if wrapped else item
+    path = tmp_path / ("events." + extension)
+    path.write_text(json.dumps(payload))
+    assert main(["trace-import", str(path)]) == 0
+    record = json.loads(capsys.readouterr().out)
+    details = [part["details"] or {} for part in normalize_trace_segments(record)]
+    assert [part["span_events"] for part in details if "span_events" in part] == [item["events"]]
+    assert record["input"] is None
+    assert record["output"] is None
+
+
+def test_ambiguous_container_and_malformed_events_are_rejected():
+    item = span("s", **{"gen_ai.operation.name": "chat"})
+    for payload in [
+        {"scopeSpans": [], "instrumentationLibrarySpans": [{"spans": [item]}]},
+        {"scope_spans": [{"spans": [item]}], "spans": []},
+    ]:
+        with pytest.raises(ValueError, match="Ambiguous OTLP"):
+            convert_otel_spans({"resourceSpans": [payload]})
+    with pytest.raises(ValueError, match="OTLP events"):
+        convert_otel_spans(dict(item, events=["bad"]))
+
+
 def test_tool_spans_keep_name_call_id_arguments_and_result():
     call = span("b1", status={"code": 1}, name="execute_tool issue_refund", **{
         "gen_ai.operation.name": "execute_tool",

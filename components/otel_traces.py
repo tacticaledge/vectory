@@ -59,6 +59,7 @@ class TraceEvent(TypedDict, total=False):
     success: bool | None
     error: str
     error_type: str
+    span_events: list[dict[str, Any]]
 
 
 class TraceRecord(TypedDict):
@@ -299,6 +300,14 @@ def _entries(payload: dict, key: str) -> list:
     return entries
 
 
+def _container_key(payload: dict) -> str | None:
+    """Aliases are alternative formats. Never guess between sibling containers."""
+    keys = [key for key in (*SPAN_KEYS, "spans") if key in payload]
+    if len(keys) > 1 or (keys and _is_span(payload)):
+        raise ValueError("Ambiguous OTLP envelope: use one container per level")
+    return keys[0] if keys else None
+
+
 def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
     """Yield spans and resource attributes without dropping malformed siblings."""
     if isinstance(payload, list):
@@ -306,15 +315,15 @@ def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
             yield from _iter_spans(item, resource)
         return
     if isinstance(payload, dict):
-        for key in SPAN_KEYS:
-            if key in payload:
-                for entry in _entries(payload, key):
-                    attributes = resource
-                    if key in ("resourceSpans", "resource_spans"):
-                        attributes = _attributes(_mapping(entry.get("resource")).get("attributes"))
-                    yield from _iter_spans(entry, attributes)
-                return
-        if "spans" in payload:
+        key = _container_key(payload)
+        if key in SPAN_KEYS:
+            for entry in _entries(payload, key):
+                attributes = resource
+                if key in ("resourceSpans", "resource_spans"):
+                    attributes = _attributes(_mapping(entry.get("resource")).get("attributes"))
+                yield from _iter_spans(entry, attributes)
+            return
+        if key == "spans":
             for span in _entries(payload, "spans"):
                 if not _is_span(span):
                     raise ValueError("Invalid OTLP span in spans array")
@@ -326,6 +335,10 @@ def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
     raise ValueError("Expected an OTLP container or a span with trace and span IDs and span fields")
 
 
+RECORD_FIELDS = ("input", "output", "expected", "prompt", "response",
+                 "question", "answer", "reference", "messages")
+
+
 def _is_span(payload: Any) -> bool:
     """True for one OTLP span: a span id and a trace id beside a span's own fields.
 
@@ -333,6 +346,7 @@ def _is_span(payload: Any) -> bool:
     not an export, so the span shape has to be present before the importer claims it.
     """
     return (isinstance(payload, dict)
+            and not any(k in payload for k in RECORD_FIELDS)
             and all(isinstance(value, str) and value.strip() for value in (
                 _field(payload, "spanId", "span_id"), _field(payload, "traceId", "trace_id")))
             and any(_integer(payload.get(key)) is not None for key in SPAN_FIELDS))
@@ -356,16 +370,19 @@ def is_span_payload(payload: Any) -> bool:
         return False
     # Embedded spans are evidence belonging to that evaluation row. Only
     # auto-convert actual OTLP envelopes and standalone spans.
-    if any(k in payload for k in ("input", "output", "expected", "prompt", "response",
-                                  "question", "answer", "reference", "events", "messages")):
+    if any(k in payload for k in RECORD_FIELDS):
+        return False
+    if "events" in payload and not _is_span(payload):
         return False
     envelope_keys = {*SPAN_KEYS, "spans", "resource", "scope", "schemaUrl", "schema_url",
                      "instrumentationLibrary", "instrumentation_library"}
     if set(payload).difference(envelope_keys):
         return _is_span(payload)
-    for key in SPAN_KEYS:
-        if key in payload:
-            return _contains_span(payload[key])
+    if not _contains_span(payload):
+        return False
+    key = _container_key(payload)
+    if key in SPAN_KEYS:
+        return True
     spans = payload.get("spans")
     if isinstance(spans, list) and any(_is_span(span) for span in spans):
         if not all(_is_span(span) for span in spans):
@@ -560,7 +577,12 @@ def _closing_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
     attributes = node["attributes"]
     operation = node["operation"]
     outcome = _outcome(node)
+    # Keep native evidence on exactly one closing event. Never interpret an
+    # exception or an arbitrary native event as a user turn or a tool dispatch.
+    native = _entries(node["span"], "events") if "events" in node["span"] else []
     if operation == TOOL_OPERATION:
+        if native:
+            outcome["span_events"] = native
         result = {
             "type": "tool_result",
             "id": _label(attributes, "gen_ai.tool.call.id"),
@@ -585,6 +607,8 @@ def _closing_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
         if metadata:
             event["message_metadata"] = metadata
         event.update(outcome)
+        if index == 0 and native:
+            event["span_events"] = native
         event["operation"] = operation
         reasons = _decode(attributes.get("gen_ai.response.finish_reasons"))
         if reasons:

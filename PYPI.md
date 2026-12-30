@@ -24,7 +24,7 @@ vectory trace-import spans.json --out traces.jsonl
 vectory discover traces.jsonl --workspace review
 ```
 
-Download the [sample export](https://github.com/tacticaledge/vectory/blob/v1.13.0/data/trace_analytics/otel-genai-spans.json) as `spans.json` to try the example. Review the captured prompts and tool arguments before sharing an export.
+Download the [sample export](https://github.com/tacticaledge/vectory/blob/v1.13.0/data/trace_analytics/otel-genai-spans.json) as `spans.json` to try the example. Review captured prompts, tool arguments and native span events before sharing an export. Exception details can contain sensitive data. Native events appear under `span_events` on the first closing event of each retained GenAI span.
 
 ## Compare evaluation results
 
