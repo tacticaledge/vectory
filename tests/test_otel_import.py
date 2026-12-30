@@ -94,6 +94,27 @@ def test_tool_spans_keep_name_call_id_arguments_and_result():
     assert events[2]["success"] is True
 
 
+@pytest.mark.parametrize("capture_middle", [False, True])
+def test_imported_tool_result_gaps_reach_stall_diagnostics(capture_middle):
+    from components.vectory_benchmark import detect_trajectory_pathologies
+
+    spans = []
+    for index in range(3):
+        attrs = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "lookup_order",
+                 "gen_ai.tool.call.id": f"call_{index}"}
+        if index != 1 or capture_middle:
+            attrs["gen_ai.tool.call.result"] = "Order pending"
+        spans.append(span(f"b{index}", start=10 * index, end=10 * index + 5, **attrs))
+
+    events = convert_otel_spans(spans)[0]["events"]
+    report = detect_trajectory_pathologies(events)
+    assert report.total_calls == report.observations == 3
+    assert report.stall_unknown_pairs == (0 if capture_middle else 2)
+    assert report.stall_score == (1.0 if capture_middle else None)
+    assert report.stalled is (True if capture_middle else None)
+    assert ("no_progress_stall" in report.codes) == capture_middle
+
+
 def test_failed_tool_span_records_the_reported_error():
     failed = span("c1", status={"code": 2, "message": "refund gateway timeout"}, **{
         "gen_ai.operation.name": "execute_tool",
