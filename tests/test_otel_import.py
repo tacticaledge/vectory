@@ -1063,7 +1063,7 @@ def test_child_prompt_ambiguity_preserves_metadata_without_guessing_a_request():
     }) for i, text in enumerate(["First", "Second"], 1)]
     record = convert_otel_spans([agent, *chats])[0]
     assert record["input"] is None and record["output"] == "Final"
-    assert [e["message_metadata"]["custom"] for e in record["events"] if "message_metadata" in e] == [1, 2]
+    assert [e["message_metadata"]["custom"] for e in record["events"] if e.get("role") == "user"] == [1, 2]
 
 
 def test_invalid_unicode_inside_serialized_messages_prevents_partial_import(tmp_path):
