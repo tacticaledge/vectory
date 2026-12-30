@@ -784,9 +784,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     # Prefer a captured outer turn over a tool's internal request, even
     # when the child timestamp precedes its parent's due to clock skew.
     candidates.sort(key=lambda event: event["depth"])
-    asked = [e for e in candidates if e.get("role") == "user"]
-    if not asked:
-        asked = [e for e in candidates if e.get("legacy_prompt")]
+    asked = [e for e in candidates if e.get("role") == "user" or e.get("legacy_prompt")]
     prompt = asked[0]["content"] if asked else None
     if len(answer_roots) == 1 and answered[0]["operation"] in REPLY_OPERATIONS:
         # A chat completion answers its latest user turn. Never borrow a

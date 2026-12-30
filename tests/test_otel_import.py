@@ -980,6 +980,9 @@ def test_child_prompt_ambiguity_preserves_metadata_without_guessing_a_request():
     record = convert_otel_spans([agent, *chats])[0]
     assert record["input"] is None and record["output"] == "Final"
     assert [e["message_metadata"]["custom"] for e in record["events"] if e.get("role") == "user"] == [1, 2]
+    agent["attributes"]["gen_ai.prompt"] = "Outer request"
+    for nested in [chats[:1], chats]:
+        assert convert_otel_spans([agent, *nested])[0]["input"] == "Outer request"
 
 
 def test_invalid_unicode_inside_serialized_messages_prevents_partial_import(tmp_path):
@@ -987,7 +990,10 @@ def test_invalid_unicode_inside_serialized_messages_prevents_partial_import(tmp_
     output = tmp_path / "traces.jsonl"
     bad = span("invalid", end=4, **{"gen_ai.operation.name": "chat",
                                     "gen_ai.input.messages": messages("user", chr(0xD800))})
-    path.write_text(json.dumps([bad]))
+    good = span("valid", end=1, **{"gen_ai.operation.name": "chat",
+                                  "gen_ai.output.messages": messages("assistant", "Earlier")})
+    good["traceId"] = "a" * 32
+    path.write_text(json.dumps([good, bad]))
     with pytest.raises(SystemExit) as exc:
         main(["trace-import", str(path), "--out", str(output)])
     assert exc.value.code == 2 and not output.exists()
