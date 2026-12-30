@@ -106,6 +106,29 @@ def test_ambiguous_container_and_malformed_events_are_rejected():
         convert_otel_spans(dict(item, events=["bad"]))
 
 
+def test_nested_evaluation_fields_stop_import_before_writing(tmp_path):
+    item = span("single", **{"gen_ai.operation.name": "chat"})
+    path, out = tmp_path / "mixed.json", tmp_path / "converted.jsonl"
+    for entry in ({"input": "keep", "scopeSpans": [{"spans": [item]}]},
+                  {"scopeSpans": [{"output": "keep", "spans": [item]}]}):
+        path.write_text(json.dumps({"resourceSpans": [entry]}))
+        with pytest.raises(SystemExit) as error:
+            main(["trace-import", str(path), "--out", str(out)])
+        assert error.value.code == 2
+        assert not out.exists()
+
+
+def test_one_chat_with_competing_choices_keeps_the_latest_user_turn():
+    item = span("single", end=5, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.input.messages": [{"role": "user", "content": "Earlier"}, {"role": "user", "content": "Latest"}],
+        "gen_ai.output.messages": [{"role": "assistant", "content": "A"}, {"role": "assistant", "content": "B"}],
+    })
+    record, = convert_otel_spans(item)
+    assert record["input"] == "Latest"
+    assert record["output"] is None
+
+
 def test_tool_spans_keep_name_call_id_arguments_and_result():
     call = span("b1", status={"code": 1}, name="execute_tool issue_refund", **{
         "gen_ai.operation.name": "execute_tool",

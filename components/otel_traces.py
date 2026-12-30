@@ -315,6 +315,8 @@ def _iter_spans(payload: Any, resource: dict[str, Any] | None = None):
             yield from _iter_spans(item, resource)
         return
     if isinstance(payload, dict):
+        if any(k in payload for k in RECORD_FIELDS) or ("events" in payload and not _is_span(payload)):
+            raise ValueError("Input mixes OTLP span payloads with evaluation records")
         key = _container_key(payload)
         if key in SPAN_KEYS:
             for entry in _entries(payload, key):
@@ -737,7 +739,8 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     answer = _answer_text(answered[0]) if len(answered) == 1 else None
     # Only pair a reply with a request from the same branch. The agent
     # may have captured the user turn on a nested chat call.
-    branch = {e["span_id"] for e in answered}
+    answer_roots = {e["span_id"] for e in answered}
+    branch = set(answer_roots)
     user_spans = set(branch)
     pending = list(branch)
     visited = set(branch)
@@ -769,13 +772,13 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     if not asked:
         asked = [e for e in candidates if e.get("legacy_prompt")]
     prompt = asked[0]["content"] if asked else None
-    if len(answered) == 1 and answered[0]["operation"] in REPLY_OPERATIONS:
+    if len(answer_roots) == 1 and answered[0]["operation"] in REPLY_OPERATIONS:
         # A chat completion answers its latest user turn. Never borrow a
         # prompt from a subcall. Agent records retain their initiating turn.
         direct = [e for e in candidates if e["span_id"] == answered[0]["span_id"]]
         turns = [e for e in direct if e.get("role") == "user"] or [e for e in direct if e.get("legacy_prompt")]
         prompt = turns[-1]["content"] if turns else None
-    elif len({e["span_id"] for e in answered}) > 1:
+    elif len(answer_roots) > 1:
         prompt = None
     metadata = {
         "source": "opentelemetry",
