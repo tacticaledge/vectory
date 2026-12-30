@@ -129,6 +129,38 @@ def test_one_chat_with_competing_choices_keeps_the_latest_user_turn():
     assert record["output"] is None
 
 
+def test_submicrosecond_times_and_different_tool_ids_are_preserved():
+    chat = {"gen_ai.operation.name": "chat", "gen_ai.conversation.id": "same"}
+    prior = {"role": "tool", "content": "ok", "tool_call_id": "first"}
+    answer = {"role": "assistant", "content": "done"}
+    first = span("a", start=1, end=2, **chat, **{
+        "gen_ai.input.messages": [prior], "gen_ai.output.messages": [answer]})
+    later = span("b", start=3, end=4, **chat, **{
+        "gen_ai.input.messages": [dict(prior, tool_call_id="second"), answer]})
+    events = convert_otel_spans([first, later])[0]["events"]
+    assert events[0]["timestamp"].endswith(".000000001Z")
+    assert events[1]["timestamp"].endswith(".000000002Z")
+    assert not any("possible_replay_of_span" in event for event in events)
+
+
+def test_jsonl_protects_partial_exports_and_escapes_surrogates(tmp_path):
+    from components.eval_workflow.workspace import save_jsonl_records
+
+    target = tmp_path / "output.jsonl"
+    text = chr(0xD800)
+    save_jsonl_records(target, [{"value": text}])
+    assert json.loads(target.read_text())["value"] == text
+
+    def broken():
+        yield {"content": "private"}
+        raise ValueError("failure")
+
+    with pytest.raises(ValueError, match="failure"):
+        save_jsonl_records(target, broken())
+    assert list(tmp_path.iterdir()) == [target]
+    assert json.loads(target.read_text())["value"] == text
+
+
 def test_tool_spans_keep_name_call_id_arguments_and_result():
     call = span("b1", status={"code": 1}, name="execute_tool issue_refund", **{
         "gen_ai.operation.name": "execute_tool",

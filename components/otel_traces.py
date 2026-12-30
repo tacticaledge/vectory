@@ -99,6 +99,7 @@ class Turn(NamedTuple):
     span_id: str
     moment: int | None
     conversation: str | None
+    identity: str
 
 
 def _integer(value: Any) -> int | None:
@@ -229,7 +230,7 @@ def _messages(value: Any) -> list[dict[str, Any]]:
             messages.append({
                 "role": role.strip().casefold() if isinstance(role, str) and role.strip() else "unknown",
                 "content": content,
-                **{key: item[key] for key in ("index", "choice_index", "finish_reason", "name", "tool_call_id", "parts", "tool_calls", "function_call", "finishReason")
+                **{key: item[key] for key in ("index", "choice_index", "finish_reason", "name", "tool_call_id", "parts", "tool_calls", "function_call", "finishReason", "id", "message_id", "toolCallId", "messageId")
                    if isinstance(item, dict) and key in item},
             })
     return messages
@@ -257,6 +258,8 @@ def _timestamp(value: Any) -> str | None:
         moment = datetime.fromtimestamp(seconds, timezone.utc)
     except (OSError, OverflowError, ValueError):
         return None
+    if remainder % 1000:
+        return f"{moment.strftime('%Y-%m-%dT%H:%M:%S')}.{remainder:09d}Z"
     return moment.replace(microsecond=remainder // 1000).isoformat().replace("+00:00", "Z")
 
 
@@ -513,7 +516,20 @@ def _base(node: SpanNode, depth: int, closing: bool = False) -> dict[str, Any]:
     }
 
 
-def _possible_replay(history: list[Turn], turns: list[tuple[str, str]], start: int) -> int:
+def _identity(message: dict[str, Any]) -> str:
+    """Include captured identifiers, even within a structured tool result part."""
+    fields = {key: message[key] for key in ("id", "message_id", "messageId", "tool_call_id",
+              "toolCallId", "name", "tool_calls", "function_call", "choice_index", "index") if key in message}
+    parts = message.get("parts")
+    if isinstance(parts, list) and any(
+        not isinstance(part, dict) or part.get("type") != "text" or set(part) - {"type", "content"}
+        for part in parts
+    ):
+        fields["parts"] = parts
+    return json.dumps(fields, sort_keys=True)
+
+
+def _possible_replay(history: list[Turn], turns: list[tuple[str, str, str]], start: int) -> int:
     """Compare only the bounded suffix of a single explicit conversation."""
     for count in range(min(len(history), len(turns)), 0, -1):
         overlap = history[-count:]
@@ -521,7 +537,7 @@ def _possible_replay(history: list[Turn], turns: list[tuple[str, str]], start: i
         # finished at the child's reported start. Check raw nanoseconds.
         if any(t.moment is None or t.moment > start for t in overlap):
             continue
-        if any(t.reply for t in overlap) and [(t.role, t.content) for t in overlap] == turns[:count]:
+        if any(t.reply for t in overlap) and [(t.role, t.content, t.identity) for t in overlap] == turns[:count]:
             return count
     return 0
 
@@ -550,11 +566,11 @@ def _opening_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
     raw_input = _first(attributes, "gen_ai.input.messages")
     legacy = raw_input is None
     inputs = _messages(attributes.get("gen_ai.prompt") if legacy else raw_input)
-    turns = [(message["role"], message["content"]) for message in inputs]
+    turns = [(message["role"], message["content"], _identity(message)) for message in inputs]
     # Preserve every input. A match is only a hint for reviewers.
     recorded = history.setdefault(conversation, []) if turns and conversation and start is not None else []
     overlap = _possible_replay(recorded, turns, start) if recorded and start is not None else 0
-    for index, (role, content) in enumerate(turns):
+    for index, (role, content, identity) in enumerate(turns):
         event = {"type": "message", "role": role, "content": content, **_base(node, depth)}
         if legacy and role == "unknown":
             event["legacy_prompt"] = True
@@ -564,7 +580,7 @@ def _opening_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
         if index < overlap:
             event["possible_replay_of_span"] = recorded[index - overlap].span_id
         else:
-            recorded.append(Turn(role, content, False, node["span_id"], start, conversation))
+            recorded.append(Turn(role, content, False, node["span_id"], start, conversation, identity))
         events.append(event)
     return events
 
@@ -624,7 +640,7 @@ def _closing_events(node: SpanNode, depth: int, history: dict[str, list[Turn]]) 
             if (conversation and end is not None and operation in REPLY_OPERATIONS
                     and len(outputs) == 1 and _answer_text(event)):
                 history.setdefault(conversation, []).append(
-                    Turn(event["role"], content, True, node["span_id"], end, conversation))
+                    Turn(event["role"], content, True, node["span_id"], end, conversation, _identity(message)))
         events.append(event)
     return events
 

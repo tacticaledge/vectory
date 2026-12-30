@@ -35,14 +35,20 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
 
 def _write_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
-    ) as handle:
-        for record in records:
-            handle.write(json.dumps(dict(record), ensure_ascii=False, default=str))
-            handle.write("\n")
-        temp_path = Path(handle.name)
-    os.replace(temp_path, path)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", errors="backslashreplace", dir=path.parent, prefix=f".{path.name}.", delete=False
+        ) as handle:
+            temp_path = Path(handle.name)
+            for record in records:
+                handle.write(json.dumps(dict(record), ensure_ascii=False, default=str))
+                handle.write("\n")
+        os.replace(temp_path, path)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def build_review_bundle(
