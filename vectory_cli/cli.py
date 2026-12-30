@@ -426,9 +426,10 @@ def _write_promoted_evaluator(
     source_ids: list[str],
 ) -> int:
     if args.input_fields and args.kind == "llm_judge":
+        from components.eval_workflow.promotion import has_evidence
         for example in expert_examples:
             for field in fields:
-                if example["input"].get(field) is None:
+                if not has_evidence(example["input"].get(field)):
                     raise ValueError(f"Expert example missing selected evaluator field: {field}")
     evaluator = build_evaluator_definition(
         args.failure_mode,

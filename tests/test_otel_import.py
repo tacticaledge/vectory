@@ -1086,5 +1086,21 @@ def test_portable_binding_survives_export_and_changes_provider_approval():
         validate_evaluator_definition(dict(explicit, input_binding="unknown"))
 
 
+def test_expanding_the_review_batch_requires_fresh_consent():
+    import pandas as pd
+    from components.eval_workflow.promotion import approved_batch, promoted_consent_key
+
+    frame = pd.DataFrame({"events": [["one"], ["two"]]})
+
+    def key(size):
+        rows = approved_batch(frame, size).to_json(orient="records")
+        return promoted_consent_key("provider", "model", {"input_fields": ["events"]}, {}, False, rows)
+
+    first, both = key(1), key(2)
+    assert first != both
+    frame.at[1, "events"] = ["replacement"]
+    assert first == key(1) and both != key(2)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

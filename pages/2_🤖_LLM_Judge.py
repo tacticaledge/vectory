@@ -22,7 +22,7 @@ from components.evaluators.llm_judge import (
     summarize_usage,
 )
 from components.eval_workflow import validate_evaluator_definition
-from components.eval_workflow.promotion import evaluator_binding, promoted_consent_key, promoted_input, result_evidence
+from components.eval_workflow.promotion import approved_batch, evaluator_binding, promoted_consent_key, promoted_input, result_evidence
 from components.provider_ui import PROVIDERS, provider_credentials, provider_label
 from components.ui import (
     inject_custom_css,
@@ -373,6 +373,8 @@ Reasoning: [Your explanation]"""
     else:
         max_samples = len(df)
 
+eval_df = approved_batch(df, max_samples)
+
 if selected_promoted_evaluator:
     if not include_reference:
         st.info("The reference setting only filters current rows. The stored prompt and expert examples "
@@ -380,8 +382,8 @@ if selected_promoted_evaluator:
     st.warning(f"Review the prompt in Advanced Settings. Selected fields and expert examples can include "
                f"private messages and tool arguments. Confirm you can share them with {provider} ({model}).")
     consent_key = promoted_consent_key(provider, model, selected_promoted_evaluator, mapping_dict,
-                               include_reference, df.to_json(orient="records"))
-    if not st.checkbox("Send selected fields and expert examples to this provider", key=consent_key):
+                               include_reference, eval_df.to_json(orient="records"))
+    if not st.checkbox(f"Send selected fields from {len(eval_df)} rows and expert examples to this provider", key=consent_key):
         st.stop()
 
 
@@ -440,7 +442,6 @@ if (
     and measured_input is None
     and st.button("📏 Measure exact input tokens", help="Counts tokens for up to 20 sampled prompts. Token counting is free.")
 ):
-    sample_df = df.head(num_samples)
     try:
         measuring_evaluator = LLMJudgeEvaluator(
             provider=provider,
@@ -452,7 +453,7 @@ if (
             include_reference=include_reference,
             decision_mode=decision_mode,
         )
-        tokens_per_sample = measuring_evaluator.measure_input_tokens(*judge_batch(sample_df))
+        tokens_per_sample = measuring_evaluator.measure_input_tokens(*judge_batch(eval_df))
     except Exception as e:
         st.error(f"Token counting failed: {e}")
     else:
@@ -478,7 +479,6 @@ if not credentials.ready:
 else:
     if st.button("🚀 Run LLM Evaluation", type="primary", width="stretch"):
         # Prepare data based on data source type
-        eval_df = df.head(max_samples) if sample_subset else df
 
         if data_source_type == DataSourceType.TABULAR:
             # Standard tabular evaluation with column mapping

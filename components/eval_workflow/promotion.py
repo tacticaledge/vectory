@@ -34,6 +34,11 @@ def promoted_consent_key(provider, model, definition, mapping, include_reference
     return "trace-consent-" + hashlib.sha256(encoded).hexdigest()
 
 
+def approved_batch(frame, max_samples):
+    """Use the same ordered rows for approval, token estimates and evaluation."""
+    return frame.head(int(max_samples))
+
+
 def evaluator_binding(definition):
     """Only new artifacts explicitly declaring columns require every field."""
     if definition.get("input_binding"):
@@ -47,7 +52,7 @@ def complete_fields(frame, candidates):
     """Default to fields with evidence on every row, including event-only traces."""
     return [field for field in dict.fromkeys(candidates)
             if field in frame.columns and frame[field].notna().all()
-            and frame[field].map(_has_content).all()]
+            and frame[field].map(has_evidence).all()]
 
 
 def result_evidence(frame, mapping, projected=None):
@@ -69,11 +74,11 @@ def promoted_input(record, fields, mapping, include_reference=True, *, binding="
                         (binding != "columns" and field in ("expected", "reference")))
         if not include_reference and is_reference:
             continue
-        if binding == "columns" and not _has_content(record.get(key)):
+        if binding == "columns" and not has_evidence(record.get(key)):
             raise ValueError(f"Missing selected evaluator field: {field}. Check the dataset before judging.")
         if key is not None and key in record:
             values[field] = record[key]
-    if not any(_has_content(v) for v in values.values()):
+    if not any(has_evidence(v) for v in values.values()):
         raise ValueError("No selected evaluator fields are available for this row.")
     return json.dumps(values, ensure_ascii=False, default=str, allow_nan=False)
 
@@ -90,7 +95,7 @@ def _example_texts(failure_mode: Mapping[str, Any]) -> list[str]:
     return [str(example).strip() for example in examples if str(example).strip()]
 
 
-def _has_content(value: Any) -> bool:
+def has_evidence(value: Any) -> bool:
     """Report whether a record value carries text a judge example could show."""
     if value is None:
         return False
@@ -111,7 +116,7 @@ def _example_input(
     judge nothing, so it is rejected instead of silently promoted.
     """
     values = {field: record[field] for field in fields if field in record}
-    if not any(_has_content(value) for value in values.values()):
+    if not any(has_evidence(value) for value in values.values()):
         raise ValueError(
             f"Train split record {index} carries no content in any requested input "
             f"field: {', '.join(fields)}"
