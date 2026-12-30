@@ -22,12 +22,14 @@ def main() -> None:
         raise RuntimeError("Expected one wheel and one source distribution")
     importer = "components/otel_traces.py"
     trace_cli = "vectory_cli/trace_import.py"
+    sample = "data/trace_analytics/otel-genai-spans.json"
     modules = {name: (root / name).read_bytes() for name in (importer, trace_cli)}
+    sample_bytes = (root / sample).read_bytes()
     with tarfile.open(sources[0], "r:gz") as archive:
-        for name, content in modules.items():
+        for name, content in {**modules, sample: sample_bytes}.items():
             found = [m for m in archive.getmembers() if m.name.partition("/")[2] == name]
             if len(found) != 1 or not found[0].isfile() or archive.extractfile(found[0]).read() != content:
-                raise RuntimeError("Trace module missing or changed in source distribution: " + name)
+                raise RuntimeError("Trace file missing or changed in source distribution: " + name)
         for name, digest in expected.items():
             matches = [member for member in archive.getmembers() if member.name.endswith("/components/assets/" + name)]
             if not matches or any(not member.isfile() or hashlib.sha256(archive.extractfile(member).read()).hexdigest() != digest for member in matches):
@@ -40,15 +42,28 @@ def main() -> None:
                 path = Path(member.filename)
                 if path.is_absolute() or ".." in path.parts:
                     raise RuntimeError("Unsafe wheel member")
-            for name, content in {**modules, "vectory_cli/streamlit_app/" + importer: modules[importer]}.items():
+            runtime = "vectory_cli/streamlit_app/"
+            bundled = {runtime + importer: modules[importer], runtime + sample: sample_bytes}
+            for name, content in {**modules, **bundled}.items():
                 if archive.namelist().count(name) != 1 or archive.read(name) != content:
-                    raise RuntimeError("Trace module missing or changed in wheel: " + name)
+                    raise RuntimeError("Trace file missing or changed in wheel: " + name)
             archive.extractall(unpacked)
         code = '''
 import base64, hashlib, json, pathlib, sys
 sys.path.insert(0, sys.argv[1])
 import components
 from components.branding import _asset, brand_icon, brand_wordmark, brand_image_html
+from components import otel_traces
+if not pathlib.Path(otel_traces.__file__).resolve().is_relative_to(pathlib.Path(sys.argv[1]).resolve()):
+    raise RuntimeError("Trace importer loaded outside the distribution")
+trace, = otel_traces.convert_otel_spans(json.loads(pathlib.Path(sys.argv[3]).read_bytes()))
+tools = [event for event in trace["events"] if event["type"] in ("tool_call", "tool_result")]
+if ([event["type"] for event in tools] != ["tool_call", "tool_result"]
+        or tools[0]["name"] != "lookup_order" or tools[0]["input"] != {"order_id": "R17"}
+        or [event["id"] for event in tools] != ["call_8f21", "call_8f21"]
+        or "17 May" not in tools[1]["output"]
+        or "complete" in trace):
+    raise RuntimeError("Bundled example lost tool evidence or asserted completeness")
 assert pathlib.Path(components.__file__).resolve().is_relative_to(pathlib.Path(sys.argv[1]).resolve())
 expected = json.loads(sys.argv[2])
 for name, digest in expected.items():
@@ -62,7 +77,11 @@ for light, mark, name in [(False, False, "vectory-logo-white.svg"), (True, False
     assert hashlib.sha256(base64.b64decode(encoded, validate=True)).hexdigest() == expected[name]
 '''
         for location in [unpacked, unpacked / "vectory_cli/streamlit_app"]:
-            subprocess.run([sys.executable, "-I", "-c", code, str(location), json.dumps(expected)], check=True)
+            subprocess.run(
+                [sys.executable, "-I", "-c", code, str(location), json.dumps(expected),
+                 str(unpacked / runtime / sample)], check=True,
+            )
+    print("OpenTelemetry example verified with the wheel and bundled Streamlit importers.")
     print("Branding verified: six unchanged assets in sdist, wheel package, and bundled Streamlit runtime; PNG and SVG helpers load offline.")
 
 
