@@ -60,7 +60,7 @@ from components.evaluators.rubric import (
 )
 from components.intervals import DEFAULT_CONFIDENCE, format_interval
 
-from . import __version__, interpret, trace_check
+from . import __version__, interpret, trace_check, trace_import
 
 # The column `vectory agreement` names disagreeing records by, used when the annotations
 # carry it and no other column was requested.
@@ -1682,6 +1682,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rag_parser.set_defaults(func=run_rag_metrics)
 
+    trace_import.register(subparsers)
     trace_check.register(subparsers)
     interpret.register(subparsers)
 
