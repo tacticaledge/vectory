@@ -26,6 +26,8 @@ vectory discover traces.jsonl --workspace review
 
 Download the [sample export](https://github.com/tacticaledge/vectory/blob/v1.13.0/data/trace_analytics/otel-genai-spans.json) as `spans.json` to try the example. Review captured prompts, tool arguments and native span events before sharing an export. Exception details can contain sensitive data. Native events appear under `span_events` on the first closing event of each retained GenAI span.
 
+**How do I read the timeline?** A timestamp can be missing, and clock skew can put a child span before its parent. Use span IDs to check relationships. A `possible_replay_of_span` hint marks potential repeated history. The importer keeps the message so you can decide whether it represents a new turn. Check the original application log before drawing conclusions about user approval. Imported spans alone cannot establish that the log is complete.
+
 ## Compare evaluation results
 
 * **Did the new prompt help?** Use [`vectory compare-runs`](https://github.com/tacticaledge/vectory/blob/v1.13.0/docs/evaluation_workflow.md#compare-two-runs-on-the-same-items) to compare the same items across runs, inspect the paired difference and plan how many examples to collect.
