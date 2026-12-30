@@ -835,5 +835,169 @@ def test_sibling_embedding_does_not_supply_the_chat_input():
     assert convert_otel_spans([embedding, chat])[0]["input"] is None
 
 
+def test_uploading_an_otlp_export_loads_one_row_per_trace():
+    from components.document_loader import load_json
+
+    frame = load_json(SPANS.read_bytes())
+
+    assert list(frame["trace_id"]) == [TRACE_ID]
+    assert frame["events"][0][2]["id"] == "call_8f21"
+    assert list(load_json(b'{"resourceSpans": []}')["resourceSpans"]) == [[]]
+
+
+def test_uploading_otlp_jsonl_loads_one_row_per_trace():
+    from components.document_loader import load_json
+
+    payloads = [json.dumps(exported_spans()).replace(TRACE_ID, f"{index:032x}") for index in range(3)]
+    frame = load_json(("\n".join(payloads) + "\n").encode("utf-8"))
+
+    # A multi-line export is converted like the CLI does, not read as one row per payload.
+    assert list(frame["trace_id"]) == [f"{index:032x}" for index in range(3)]
+    assert frame["events"][0][2]["id"] == "call_8f21"
+
+
+def test_uploading_a_mixed_file_is_rejected_instead_of_dropping_records():
+    from components.document_loader import load_json
+
+    records = [{"input": "Where is order R17?", "output": "It ships today."},
+               {"input": "Refund order R17?", "output": "Refunded."}]
+    lines = [json.dumps(exported_spans()), *(json.dumps(record) for record in records)]
+
+    # Converting the file would silently drop the ordinary rows, so it is refused.
+    with pytest.raises(ValueError, match="mixes OTLP span payloads"):
+        load_json(("\n".join(lines) + "\n").encode("utf-8"))
+
+    # A file of ordinary records still loads one row per record.
+    frame = load_json(("\n".join(lines[1:]) + "\n").encode("utf-8"))
+    assert list(frame["input"]) == [record["input"] for record in records]
+
+
+def test_ordinary_records_that_mention_spans_still_load_as_records():
+    from components.document_loader import load_json
+
+    # An evaluation row may carry its own span columns; only an OTLP export is converted.
+    rows = [{"input": "Where is order R17?", "output": "It ships today.",
+             "trace_id": "trace-1", "span_id": "span-1"},
+            {"input": "Refund order R17?", "output": "Refunded.",
+             "trace_id": "trace-2", "span_id": "span-2", "spans": ["lookup_order"]}]
+
+    frame = load_json(json.dumps(rows).encode("utf-8"))
+    assert list(frame["span_id"]) == ["span-1", "span-2"]
+
+    lines = load_json(("\n".join(json.dumps(row) for row in rows) + "\n").encode("utf-8"))
+    assert list(lines["input"]) == [row["input"] for row in rows]
+    assert list(load_json(json.dumps(rows[0]).encode("utf-8"))["span_id"]) == ["span-1"]
+
+    # A bare nesting level of real spans is still converted.
+    level = {"spans": [span("u1", end=2, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.output.messages": messages("assistant", "Imported."),
+    })]}
+    assert list(load_json(json.dumps(level).encode("utf-8"))["output"]) == ["Imported."]
+
+
+@pytest.mark.parametrize("key", ["scopeSpans", "resourceSpans", "scope_spans"])
+def test_empty_reserved_column_and_invalid_container(key):
+    from components.document_loader import load_json
+
+    row = {"input": "hello", "output": "hi", key: []}
+    assert list(load_json(json.dumps([row]).encode())["input"]) == ["hello"]
+    row[key] = [{"spans": ["not an OTLP span"]}]
+    assert list(load_json(json.dumps([row]).encode())["output"]) == ["hi"]
+    with pytest.raises(ValueError, match=key):
+        convert_otel_spans({key: 5})
+    assert list(load_json(json.dumps({key: 5}).encode())[key]) == [5]
+
+
+def test_nested_mixed_rows_are_rejected_and_dataset_kind_is_not_span_evidence():
+    from components.document_loader import load_json
+
+    row = {"span_id": "s", "trace_id": TRACE_ID, "kind": "evaluation", "input": "hello"}
+    assert list(load_json(json.dumps([row]).encode())["input"]) == ["hello"]
+    with pytest.raises(ValueError, match="mixes OTLP"):
+        load_json(json.dumps([[span("s"), row]]).encode())
+    with pytest.raises(ValueError, match="Duplicate OTLP"):
+        convert_otel_spans([span("a"), span("a")])
+
+
+def test_embedded_spans_stay_with_dataset_fields():
+    from components.document_loader import load_json
+
+    embedded = span("s", **{"gen_ai.operation.name": "chat"})
+    row = {"input": "original", "expected": "target", "spans": [embedded]}
+    assert load_json(json.dumps([row]).encode()).to_dict("records") == [row]
+
+
+def test_empty_envelope_is_neutral_in_a_span_batch(tmp_path, capsys):
+    from components.document_loader import load_json
+
+    path = tmp_path / "batch.jsonl"
+    path.write_text('{"resourceSpans": []}\n' + json.dumps(exported_spans()))
+    assert list(load_json(path.read_bytes())["trace_id"]) == [TRACE_ID]
+    assert main(["trace-import", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["trace_id"] == TRACE_ID
+
+
+@pytest.mark.parametrize("alternatives", [
+    [{"role": "assistant", "content": "draft"}, {"role": "assistant", "content": ""}],
+    [{"role": "assistant", "parts": [{"type": "tool_call", "name": "refund", "arguments": {}}]}],
+])
+def test_empty_alternatives_and_tool_requests_are_not_final_answers(alternatives):
+    from components.document_loader import load_json
+
+    item = span("answer", end=1, **{"gen_ai.operation.name": "chat",
+                                    "gen_ai.output.messages": alternatives})
+    raw = json.dumps(item).encode("utf-8-sig")
+    row = load_json(raw).iloc[0]
+    assert row["output"] is None
+    assert len(row["events"]) == len(alternatives)
+    if "parts" in alternatives[0]:
+        assert row["events"][0]["message_metadata"]["parts"] == alternatives[0]["parts"]
+
+
+def test_legacy_snake_case_export_in_cli_and_dataset(tmp_path, capsys):
+    from components.document_loader import load_json
+
+    item = span("a", end=1, **{"gen_ai.operation.name": "chat",
+                               "gen_ai.output.messages": messages("assistant", "Done")})
+    payload = {"resource_spans": [{"instrumentation_library_spans": [{"spans": [item]}]}]}
+    empty = {"instrumentation_library": {"name": "legacy"}, "spans": []}
+    assert list(load_json(json.dumps([empty, payload]).encode())["output"]) == ["Done"]
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps(payload))
+    assert list(load_json(path.read_bytes())["output"]) == ["Done"]
+    assert main(["trace-import", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["output"] == "Done"
+
+
+def test_child_prompt_ambiguity_preserves_metadata_without_guessing_a_request():
+    agent = span("a", end=10, **{"gen_ai.operation.name": "invoke_agent",
+                                "gen_ai.output.messages": messages("assistant", "Final")})
+    chats = [span(str(i), parent="a", start=i, end=i+1, **{
+        "gen_ai.operation.name": "chat",
+        "gen_ai.input.messages": [{"role": "user", "content": text, "custom": i}],
+    }) for i, text in enumerate(["First", "Second"], 1)]
+    record = convert_otel_spans([agent, *chats])[0]
+    assert record["input"] is None and record["output"] == "Final"
+    assert [e["message_metadata"]["custom"] for e in record["events"] if e.get("role") == "user"] == [1, 2]
+    agent["attributes"]["gen_ai.prompt"] = "Outer request"
+    for nested in [chats[:1], chats]:
+        assert convert_otel_spans([agent, *nested])[0]["input"] == "Outer request"
+
+
+def test_invalid_unicode_inside_serialized_messages_prevents_partial_import(tmp_path):
+    path = tmp_path / "payload.json"
+    output = tmp_path / "traces.jsonl"
+    bad = span("invalid", end=4, **{"gen_ai.operation.name": "chat",
+                                    "gen_ai.input.messages": messages("user", chr(0xD800))})
+    good = span("valid", end=1, **{"gen_ai.operation.name": "chat",
+                                  "gen_ai.output.messages": messages("assistant", "Earlier")})
+    good["traceId"] = "a" * 32
+    path.write_text(json.dumps([good, bad]))
+    with pytest.raises(SystemExit) as exc:
+        main(["trace-import", str(path), "--out", str(output)])
+    assert exc.value.code == 2 and not output.exists()
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

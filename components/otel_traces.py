@@ -230,8 +230,8 @@ def _messages(value: Any) -> list[dict[str, Any]]:
             messages.append({
                 "role": role.strip().casefold() if isinstance(role, str) and role.strip() else "unknown",
                 "content": content,
-                **{key: item[key] for key in ("index", "choice_index", "finish_reason", "name", "tool_call_id", "parts", "tool_calls", "function_call", "finishReason", "id", "message_id", "toolCallId", "messageId")
-                   if isinstance(item, dict) and key in item},
+                **({k: v for k, v in item.items() if k not in ("role", "content")}
+                   if isinstance(item, dict) else {}),
             })
     return messages
 
@@ -784,9 +784,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     # Prefer a captured outer turn over a tool's internal request, even
     # when the child timestamp precedes its parent's due to clock skew.
     candidates.sort(key=lambda event: event["depth"])
-    asked = [e for e in candidates if e.get("role") == "user"]
-    if not asked:
-        asked = [e for e in candidates if e.get("legacy_prompt")]
+    asked = [e for e in candidates if e.get("role") == "user" or e.get("legacy_prompt")]
     prompt = asked[0]["content"] if asked else None
     if len(answer_roots) == 1 and answered[0]["operation"] in REPLY_OPERATIONS:
         # A chat completion answers its latest user turn. Never borrow a
@@ -794,6 +792,11 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
         direct = [e for e in candidates if e["span_id"] == answered[0]["span_id"]]
         turns = [e for e in direct if e.get("role") == "user"] or [e for e in direct if e.get("legacy_prompt")]
         prompt = turns[-1]["content"] if turns else None
+    elif len(answer_roots) == 1 and asked and asked[0]["span_id"] not in answer_roots:
+        # With no outer request, distinct child prompts cannot establish
+        # which request the agent answered. Keep them all in the timeline.
+        if len({event["content"] for event in asked}) > 1:
+            prompt = None
     elif len(answer_roots) > 1:
         prompt = None
     metadata = {
@@ -827,8 +830,18 @@ def convert_otel_spans(payload: Any) -> list[TraceRecord]:
         if not isinstance(trace_id, str) or not trace_id.strip():
             continue
         traces.setdefault(trace_id.strip().casefold(), []).append((span, resource))
-    records = (_record(trace_id, entries) for trace_id, entries in traces.items())
-    return [record for record in records if record]
+    records = []
+    for trace_id, entries in traces.items():
+        record = _record(trace_id, entries)
+        if record:
+            # Nested JSON attributes may decode to invalid Unicode even when
+            # the outer file was valid UTF-8. Reject before exporting any rows.
+            try:
+                json.dumps(record, ensure_ascii=False).encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValueError("Invalid Unicode in captured trace evidence") from exc
+            records.append(record)
+    return records
 
 
 def summarize_import(records: list[TraceRecord]) -> dict[str, int]:
