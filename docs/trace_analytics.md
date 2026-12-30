@@ -48,7 +48,7 @@ The input is an OTLP JSON file, a list of spans, or a JSONL file with one OTLP p
 - `execute_tool` becomes a `tool_call` with the tool name, `gen_ai.tool.call.id` as `id` and the arguments as `input`, then a `tool_result` with the result as `output`. A nonempty `error.type` is retained as `error_type`. An explicit OK or ERROR status determines success. Without either status, an error type indicates failure and its absence leaves success unknown. Spans nested inside the tool sit between the two, so the call, its nested work and its result read in order.
 - `invoke_agent` and `create_agent` become an agent message event named after the agent, recorded when the agent span ends so the answer follows the calls it drove.
 
-Events are ordered by the time their span reported, with what a span received at its start and what it returned at its end, so a reply never appears before the nested work that produced it and concurrent tools read in application order: a tool that is still running does not report its result before a tool that started later reports its call. Spans that reported no time keep the position their nesting gives them, which places a reply after the spans it encloses, and their events carry `"timestamp": null` rather than the span start as an estimate of when the call finished.
+Vectory uses each span’s reported start for inputs and its end for replies and results. When times are missing or clocks disagree, the displayed order also accounts for nesting. A child’s work appears before the enclosing reply. A missing time stays null. The displayed order alone cannot prove when a customer approved an action. If timing matters, compare the original spans with the application’s ordered event log.
 
 When multiple top-level calls or alternative responses leave the answer ambiguous, the record leaves `output` unknown. Review the candidates in the events. Tool results and retrieval operations cannot supply a model answer.
 
@@ -77,10 +77,20 @@ vectory trace-learn discovery.jsonl --baseline previous.jsonl --candidate propos
 
 For example, two recorded refunds may have been dispatched before the customer replied. Inspect the original traces with `vectory trace-check`. If both show that problem, the draft suggests requiring structured approval before dispatch. The other templates cover a change to any approved argument, withdrawal, and a further refund call without intervening approval, including one for a different order. Count each distinct trace once per reason. The report contains fixed guidance and counts, with no IDs, arguments or customer messages. It cannot change a prompt or execute a refund.
 
-A draft needs at least two eligible examples for the same reason. Incomplete history, invalid events, unknown approvals, missing results, tool errors and traces with no refund are excluded. Duplicate IDs after trimming invalidate a CLI export. Counts describe the file you supplied. Inspect the sample selection before drawing conclusions about frequency.
+A draft needs at least two eligible examples for the same reason. Incomplete history, invalid events, unknown approvals, missing refund results, tool errors and traces with no refund are excluded. Duplicate IDs after trimming invalidate a CLI export. Counts describe the file you supplied. Inspect the sample selection before drawing conclusions about frequency.
 
 Test your proposed change in a sandbox with simulated tools. Record the old and new agent on the same fresh scenarios. Include failures and successful controls. Use identical IDs for matching cases between runs and different IDs from discovery. IDs alone cannot prove independence. Check that prompts and conditions match and that no discovery example was relabeled for testing.
 
 The comparison pairs refund attempts by position and requires identical argument digests. A changed scope, added or removed call, or missing evidence makes a case unresolved. For example, preventing an unsafe call may be the correct behavior. If it disappears, review that outcome separately. A regression means a newly failed attempt or a different failure reason at that position. Counters can overlap. A fix requires the entire previously affected trace to pass.
 
 Each draft must fix at least one affected held-out case, preserve a passing baseline control and leave no failures, regressions or unresolved pairs for the result to be `ready_for_human_review`. Evaluate business outcomes and side effects separately. This check covers refund approval only. Exit code 0 means discovery finished or all comparisons reached human review. Code 1 means a comparison needs work. Code 2 indicates invalid inputs, mismatched or overlapping IDs, or a comparison without a draft.
+
+## Choose evidence for a focused judge
+
+The Judge page asks for consent before sending any promoted evaluator’s selected fields and examples to the provider, even when columns have been renamed.
+
+For tabular datasets, the Error Analysis field picker and explicit CLI input fields use literal column names. With the default CLI field list, the Judge page resolves input, output and reference through Dataset mappings. Legacy four-field defaults retain mapped roles and optional evidence. Other older definitions use optional literal columns. New explicit column selections require evidence across the selected rows.
+
+For an event-only judge, the results table and downloads include the selected evidence as JSON. Review that evidence before sharing a download.
+
+The reference setting filters the current dataset. With literal columns it removes only the mapped reference. Review the full stored evaluator prompt before sending it because its embedded examples may contain reference answers.

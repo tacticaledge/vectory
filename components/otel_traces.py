@@ -783,7 +783,7 @@ def _record(trace_id: str, entries: list[tuple[dict, dict]]) -> TraceRecord | No
     candidates = [e for e in events if e["span_id"] in user_spans and "output_index" not in e and e.get("content")]
     # Prefer a captured outer turn over a tool's internal request, even
     # when the child timestamp precedes its parent's due to clock skew.
-    candidates.sort(key=lambda event: event["depth"])
+    candidates.sort(key=lambda event: (event["depth"], event.get("role") != "user"))
     asked = [e for e in candidates if e.get("role") == "user" or e.get("legacy_prompt")]
     prompt = asked[0]["content"] if asked else None
     if len(answer_roots) == 1 and answered[0]["operation"] in REPLY_OPERATIONS:

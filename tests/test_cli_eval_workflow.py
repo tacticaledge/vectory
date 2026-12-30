@@ -22,7 +22,7 @@ def test_cli_version_uses_authoritative_component_version(capsys):
         main(["--version"])
 
     assert error.value.code == 0
-    assert cli_version == component_version == "1.15.0"
+    assert cli_version == component_version == "1.16.0"
     assert capsys.readouterr().out.strip() == f"Vectory CLI {component_version}"
 
 
@@ -31,7 +31,8 @@ def test_discover_and_promote_workflow(tmp_path):
     write_jsonl(
         dataset,
         [
-            {"input": f"Question {index}", "output": f"Answer {index % 3}"}
+            {"input": f"Question {index}", "output": f"Answer {index % 3}",
+             "blank": "   ", "empty_events": [], "empty_record": {}}
             for index in range(12)
         ],
     )
@@ -67,6 +68,14 @@ def test_discover_and_promote_workflow(tmp_path):
     assert evaluator["decision"]["type"] == "binary"
     assert evaluator["lifecycle_checkpoints"]["obvious_errors_reviewed"] is True
     assert {example["result"] for example in evaluator["expert_examples"]} == {"Pass", "Fail"}
+    assert evaluator["input_binding"] == "roles"
+    for field in ("events", "blank", "empty_events", "empty_record"):
+        with pytest.raises(SystemExit) as missing:
+            main(["promote", str(workspace), "Unsupported claim", "--errors-reviewed",
+                  "--input-fields", "output", field])
+        assert missing.value.code == 2
+    path = workspace / "evaluators" / "failure-unsupported-claim.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == evaluator
 
 
 def test_force_discover_archives_all_human_review_artifacts(tmp_path):

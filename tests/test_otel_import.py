@@ -980,6 +980,9 @@ def test_child_prompt_ambiguity_preserves_metadata_without_guessing_a_request():
     record = convert_otel_spans([agent, *chats])[0]
     assert record["input"] is None and record["output"] == "Final"
     assert [e["message_metadata"]["custom"] for e in record["events"] if e.get("role") == "user"] == [1, 2]
+    agent["attributes"]["gen_ai.prompt"] = [{"content": "legacy preamble"},
+                                                 {"role": "user", "content": "Explicit request"}]
+    assert convert_otel_spans([agent, *chats])[0]["input"] == "Explicit request"
     agent["attributes"]["gen_ai.prompt"] = "Outer request"
     for nested in [chats[:1], chats]:
         assert convert_otel_spans([agent, *nested])[0]["input"] == "Outer request"
@@ -997,6 +1000,120 @@ def test_invalid_unicode_inside_serialized_messages_prevents_partial_import(tmp_
     with pytest.raises(SystemExit) as exc:
         main(["trace-import", str(path), "--out", str(output)])
     assert exc.value.code == 2 and not output.exists()
+
+
+def test_failed_tool_reaches_a_promoted_judge_without_unselected_fields():
+    from types import SimpleNamespace
+    from components.eval_workflow.promotion import build_evaluator_definition, promoted_input
+    from components.evaluators.llm_judge import LLMJudgeEvaluator
+    from components.document_loader import load_json
+
+    empty = {"resourceSpans": [{"scopeSpans": [{"spans": []}]}]}
+    outer = span("AB", start=1, end=5, **{"gen_ai.operation.name": "invoke_agent"})
+    tool = span("CD", parent="ab", start=2, end=4, status={"code": 2, "message": "refund timeout"},
+                **{"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "issue_refund"})
+    row = load_json(json.dumps([empty, outer, tool]).encode()).to_dict("records")[0]
+    assert row["events"][0]["depth"] == 1
+    row["unselected"] = "secret"
+    definition = build_evaluator_definition("Tool error", {"description": "Tool failure ignored"})
+    selected = promoted_input(row, definition["input_fields"], {}, binding=definition["input_binding"])
+    judge = SimpleNamespace(custom_prompt=definition["prompt"], decision_mode="binary")
+    prompt = LLMJudgeEvaluator._build_prompt(judge, "", None, selected)
+    assert "refund timeout" in prompt and "issue_refund" in prompt and "secret" not in prompt
+
+
+def test_mapped_fields_win_and_embedded_traces_require_consent():
+    from components.eval_workflow.promotion import promoted_consent_key, promoted_input
+
+    mapping = {"input": "query", "output": "response", "expected": "gold"}
+    row = {"input": "wrong", "output": "wrong", "reference": "wrong",
+           "query": "Q", "response": "A", "gold": "B", "extra": "C"}
+    for missing in (row, dict(row, events=None), dict(row, events=[]), dict(row, events=" ")):
+        with pytest.raises(ValueError, match="Missing selected evaluator field: events"):
+            promoted_input(missing, ["output", "events"], mapping)
+    fields = ["input", "output", "reference", "extra"]
+    assert json.loads(promoted_input(row, fields, mapping)) == {key: row[key] for key in fields}
+    assert json.loads(promoted_input(row, fields, mapping, binding="roles")) == {
+        "input": "Q", "output": "A", "reference": "B", "extra": "C"}
+    assert "reference" not in json.loads(promoted_input(row, fields, mapping, False, binding="roles"))
+    literal = json.loads(promoted_input(row, fields + ["gold"], mapping, False))
+    assert literal["reference"] == row["reference"] and "gold" not in literal
+    definition = {"input_fields": ["custom_history"], "expert_examples": [{"input": {"logs": "private"}}]}
+    args = ["provider", "model", definition, mapping, True, '[{"custom_history":"one"}]']
+    original = promoted_consent_key(*args)
+    for index, change in enumerate(["other", "different", {"input_fields": ["custom_history"]},
+                                    {}, False, '[{"custom_history":"two"}]']):
+        assert promoted_consent_key(*args[:index], change, *args[index + 1:]) != original
+
+
+def test_legacy_default_artifact_and_event_only_projection():
+    import pandas as pd
+    from components.eval_workflow.promotion import complete_fields, evaluator_binding, promoted_input
+    legacy = {"input_fields": ["input", "output", "reference", "trace"]}
+    payload = promoted_input({"query": "Q", "response": "A"}, legacy["input_fields"],
+                             {"input": "query", "output": "response"}, binding=evaluator_binding(legacy))
+    assert json.loads(payload) == {"input": "Q", "output": "A"}
+    frame = pd.DataFrame([{"output": None, "events": [{"type": "tool_call"}]},
+                          {"output": "Done", "events": [{"type": "tool_result"}]}])
+    assert complete_fields(frame, ["output", "events", "reference"]) == ["events"]
+    assert complete_fields(frame, []) == []
+
+
+def test_event_only_results_export_exact_evidence_without_mapped_output():
+    import pandas as pd
+    from components.eval_workflow.promotion import promoted_input, result_evidence
+    frame = pd.DataFrame([{"events": [{"type": "tool_call", "name": "lookup"}], "query": "private"}])
+    mapping = {"input": "query", "output": None}
+    inputs = [promoted_input(frame.iloc[0].to_dict(), ["events"], mapping)]
+    display = result_evidence(frame, mapping, inputs)
+    assert display.to_dict("records") == [{"Judge evidence": inputs[0]}]
+    assert "private" not in display.to_csv(index=False)
+    assert json.loads(display.to_json(orient="records"))[0]["Judge evidence"] == inputs[0]
+
+
+def test_portable_binding_survives_export_and_changes_provider_approval():
+    from components.eval_workflow.promotion import (
+        build_evaluator_definition, promoted_consent_key, validate_evaluator_definition,
+    )
+    mode = {"description": "Missing evidence"}
+    explicit = build_evaluator_definition("Evidence", mode, input_fields=["input", "output"])
+    assert validate_evaluator_definition(json.loads(json.dumps(explicit)))["input_binding"] == "columns"
+    assert build_evaluator_definition("Evidence", mode)["input_binding"] == "roles"
+    def key(value):
+        return promoted_consent_key("provider", "model", value, {"input": "query"}, True, "[]")
+    assert key(explicit) != key(dict(explicit, input_binding="roles"))
+    with pytest.raises(ValueError):
+        validate_evaluator_definition(dict(explicit, input_binding="unknown"))
+
+
+def test_expanding_the_review_batch_requires_fresh_consent():
+    import pandas as pd
+    from components.eval_workflow.promotion import approved_batch, project_batch, promoted_consent_key
+
+    frame = pd.DataFrame({"events": [["one"], ["two"]]})
+
+    def key(size):
+        definition = {"input_fields": ["events"], "input_binding": "columns"}
+        rows = project_batch(approved_batch(frame, size), definition, {}, False)
+        return promoted_consent_key("provider", "model", definition, {}, False, rows)
+
+    first, both = key(1), key(2)
+    assert first != both
+    frame.at[1, "events"] = ["replacement"]
+    assert first == key(1) and both != key(2)
+
+
+def test_provider_preview_preserves_numeric_evidence_and_rejects_missing_cells():
+    import pandas as pd
+    from components.eval_workflow.promotion import project_batch
+
+    value = 0.12345678901234566
+    definition = {"input_fields": ["score"], "input_binding": "columns"}
+    frame = pd.DataFrame({"score": [value], "private": ["other"]})
+    assert json.loads(project_batch(frame, definition, {}, False)[0]) == {"score": value}
+    frame.loc[0, "score"] = float("nan")
+    with pytest.raises(ValueError, match="Missing selected"):
+        project_batch(frame, definition, {}, False)
 
 
 if __name__ == "__main__":

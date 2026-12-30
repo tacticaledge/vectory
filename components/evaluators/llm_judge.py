@@ -186,6 +186,9 @@ class LLMJudgeEvaluator(BaseEvaluator):
     def _build_prompt(self, output: str, reference: str = None, input_text: str = None) -> str:
         if self.custom_prompt:
             prompt = self.custom_prompt
+            if "{{evaluation_input}}" in prompt and self.decision_mode == "binary":
+                prefix, _, suffix = prompt.rpartition("{{evaluation_input}}")
+                return prefix + (input_text or "") + suffix
             for placeholder, value in (
                 ("{output}", output),
                 ("{reference}", reference or ""),
@@ -233,7 +236,7 @@ class LLMJudgeEvaluator(BaseEvaluator):
             return None
         positions = [
             self.custom_prompt.find(placeholder)
-            for placeholder in ("{output}", "{reference}", "{input}")
+            for placeholder in ("{output}", "{reference}", "{input}", "{{evaluation_input}}")
             if placeholder in self.custom_prompt
         ]
         prefix = self.custom_prompt[: min(positions)] if positions else self.custom_prompt
