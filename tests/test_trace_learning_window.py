@@ -189,7 +189,7 @@ def test_explorer_excludes_all_duplicates_and_missing_identifiers():
 
 def test_replay_copies_each_case_and_reports_regressions_without_raw_data():
     window = observed(*discovery())
-    cases = [{"trace_id": "fresh", "items": [1]}, {"trace_id": "control", "items": [2]}]
+    cases = [{"trace_id": " fresh ", "items": [1]}, {"trace_id": "control", "items": [2]}]
 
     def baseline(case):
         index = case["items"].pop()
@@ -197,6 +197,8 @@ def test_replay_copies_each_case_and_reports_regressions_without_raw_data():
 
     def candidate(case):
         assert case["items"]
+        if case["items"] == [1]:
+            assert case["trace_id"] == " fresh "
         return message(case["trace_id"], "pass")
 
     result = window.replay(iter(cases), baseline=baseline, candidate=candidate)
@@ -236,7 +238,8 @@ def test_replay_checks_the_original_exact_id_even_when_the_callback_edits_its_co
     def same(case):
         return message(case["trace_id"])
 
-    handlers = {"baseline": same, "candidate": same, changed: rename}
+    handlers = {"baseline": same, "candidate": same}
+    handlers[changed] = rename
     with pytest.raises(ValueError, match="different case ID"):
         window.replay([{"trace_id": "fresh"}], **handlers)
 
