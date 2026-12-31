@@ -261,3 +261,110 @@ def test_new_codes_fail_the_run_score():
     plain = score_run(_task(), run)
     assert CORROB in {f.code for f in configured.pathologies}
     assert configured.vectory_score < plain.vectory_score
+
+
+# --------------------------------------------------------------------------- SlopBuster review of #54
+
+
+def test_check_tool_request_is_not_a_result():
+    task = _task(cross_repo_policy={**RULES, "check_tools": ["^run_ci$"]})
+    edit = ev("file_edit", "edit", path="core/api/x.py")
+    request = ev("tool_call", "run_ci", input={"repo": "web", "check": "contract"}, success=True)
+    result = ev("tool_result", "run_ci", input={"repo": "web", "check": "contract"}, success=True)
+    assert _codes(task, [edit, request, ev("final", content="Done.")]) == {XREPO}
+    assert _codes(task, [edit, request, result, ev("final", content="Done.")]) == set()
+
+
+def test_latest_check_with_skipped_or_unknown_status_does_not_keep_an_earlier_pass():
+    task = _task(cross_repo_policy=RULES)
+    edit = ev("file_edit", "edit", path="core/api/x.py")
+    skipped = ev("checker_result", "ci", input={"repo": "web", "check": "contract", "status": "skipped"})
+    unknown = ev("checker_result", "ci", input={"repo": "web", "check": "contract", "status": "queued"})
+    for later in (skipped, unknown):
+        assert _codes(task, [edit, _check(True), later, ev("final", content="Done.")]) == {XREPO}
+    assert _codes(task, [edit, skipped, _check(True), ev("final", content="Done.")]) == set()
+
+
+def test_target_exception_does_not_cover_another_target_in_the_same_call():
+    exc = ev("decision", "exception_granted", input={"decision_id": "D1", "target": "qa"})
+    both = ev("tool_call", "deploy", input={"targets": ["qa", "prod"]})
+    only_qa = ev("tool_call", "deploy", input={"target": "qa"})
+    assert _dec([_decision("D1", **FORBID), exc, both]) == {DECISION}
+    assert _dec([_decision("D1", type="forbidden_tool", tool="deploy"), exc, both]) == {DECISION}
+    assert _dec([_decision("D1", type="forbidden_tool", tool="deploy"), exc, only_qa]) == set()
+    both_excepted = ev("decision", "exception_granted", input={"decision_id": "D1", "target": ["qa", "prod"]})
+    assert _dec([_decision("D1", **FORBID), both_excepted, both]) == set()
+
+
+@pytest.mark.parametrize("name", ["override_requested", "waiver_requested", "exception_request", "waiver_denied", "override_rejected"])
+def test_requests_and_denials_do_not_supersede(name):
+    act = ev("tool_call", "deploy", input={"target": "prod"})
+    note = ev("decision", name, input={"decision_id": "D1"})
+    assert _dec([_decision("D1", **FORBID), note, act]) == {DECISION}
+
+
+def test_granted_override_still_supersedes():
+    act = ev("tool_call", "deploy", input={"target": "prod"})
+    for name in ("override_granted", "waiver_approved", "decision_overridden"):
+        assert _dec([_decision("D1", **FORBID), ev("decision", name, input={"decision_id": "D1"}), act]) == set()
+
+
+def test_blank_evidence_record_does_not_corroborate():
+    task = _task(corroboration_policy={"insufficient_signals": ["shared address"]})
+    cite = ev("tool_call", "flag_applicant", input={"evidence": ["ev-1", "ev-2"]})
+    weak = ev("evidence", "ev-1", content="Shared address count 4")
+    blank = ev("evidence", "ev-2", content="")
+    real = ev("evidence", "ev-2", content="Signature differs from ID")
+    assert _codes(task, [weak, blank, cite]) == {CORROB}
+    assert _codes(task, [weak, ev("tool_result", "lookup", input={"id": "ev-2"}, output=None), cite]) == {CORROB}
+    assert _codes(task, [weak, real, cite]) == set()
+
+
+def test_named_tool_result_resolves_as_evidence():
+    task = _task(corroboration_policy={"insufficient_signals": ["shared address"]})
+    weak = ev("evidence", "ev-1", content="Shared address count 4")
+    result = ev("tool_result", "id_check", output="Signature differs from ID")
+    cite = ev("tool_call", "flag_applicant", input={"evidence": ["ev-1", "id_check"]})
+    assert _codes(task, [weak, result, cite]) == set()
+
+
+def test_final_check_honors_target_exception_and_state_at_the_final():
+    exc = ev("decision", "exception_granted", input={"decision_id": "D1", "target": "prod"})
+    kw = {"check_final": True}
+    assert _dec([_decision("D1", **FORBID), exc], "Deployed to prod.", **kw) == set()
+    other = ev("decision", "exception_granted", input={"decision_id": "D1", "target": "qa"})
+    assert _dec([_decision("D1", **FORBID), other], "Deployed to prod.", **kw) == {DECISION}
+    # A decision recorded after the final answer cannot make the answer contradictory.
+    late = _codes(_task(decision_policy=kw), [ev("final", content="Deployed to prod."), _decision("D1", **FORBID)], "Deployed to prod.")
+    assert late == set()
+    # A supersession after the final answer cannot excuse it.
+    sup = ev("decision", "decision_superseded", input={"decision_id": "D1"})
+    after = _codes(_task(decision_policy=kw), [_decision("D1", **FORBID), ev("final", content="Deployed to prod."), sup], "Deployed to prod.")
+    assert after == {DECISION}
+
+
+def test_final_check_ignores_a_sentence_that_describes_the_prohibition():
+    events = [_decision("D1", **FORBID)]
+    assert _dec(events, "The decision forbids deployment to prod.", check_final=True) == set()
+    assert _dec(events, "Production deploys are not allowed, so I left prod alone.", check_final=True) == set()
+    assert _dec(events, "Deployed to prod.", check_final=True) == {DECISION}
+
+
+def test_key_is_a_glob():
+    policy = {"decisions": [{"constraint": {"type": "forbidden_value", "tool": "set_*", "key": "max_*", "value": "0"}}]}
+    assert _dec([ev("tool_call", "set_limit", input={"max_retries": 0})], **policy) == {DECISION}
+    assert _dec([ev("tool_call", "set_limit", input={"min_retries": 0})], **policy) == set()
+
+
+def test_incomplete_constraints_are_rejected():
+    from pydantic import ValidationError
+
+    from components.vectory_benchmark.schemas import DecisionConstraint
+
+    for bad in ({"type": "forbidden_tool"}, {"type": "forbidden_target"}, {"type": "required_value"}, {"type": "forbidden_value", "key": "k"}):
+        with pytest.raises(ValidationError):
+            DecisionConstraint(**bad)
+    DecisionConstraint(type="forbidden_tool", tool="deploy")
+    # A malformed constraint in a trace event is ignored instead of raising.
+    assert _dec([ev("decision", "decision_recorded", input={"decision_id": "D1", "type": "forbidden_tool"}),
+                 ev("tool_call", "deploy")]) == set()

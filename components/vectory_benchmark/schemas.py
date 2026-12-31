@@ -227,6 +227,13 @@ class DecisionConstraint(BaseModel):
     key: str | None = None
     value: str | None = None
 
+    @model_validator(mode="after")
+    def _require_the_field_the_type_reads(self) -> "DecisionConstraint":
+        needed = {"forbidden_tool": "tool", "forbidden_target": "target", "required_value": "value", "forbidden_value": "value"}[self.type]
+        if not getattr(self, needed):
+            raise ValueError(f"constraint type {self.type!r} requires {needed!r}")
+        return self
+
 
 class DecisionRule(BaseModel):
     """A prior decision in force from the start of the run. ``scope`` is a glob matched against any

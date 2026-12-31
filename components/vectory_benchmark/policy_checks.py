@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from pydantic import ValidationError
+
 from components.vectory_benchmark import policy_lexicon as lex
 from components.vectory_benchmark.schemas import (
     AgentRun,
@@ -1324,7 +1326,8 @@ def check_cross_repo(task: BenchmarkTask, run: AgentRun) -> list[PathologyFindin
     def is_check(event) -> bool:
         if event.type in {EventType.TEST_RUN, EventType.VERIFICATION, EventType.CHECKER_RESULT}:
             return True
-        return bool(policy.check_tools) and event.type in {EventType.TOOL_CALL, EventType.TOOL_RESULT} and _matches_any(
+        # A tool call is only the request. The check has run when its result arrives.
+        return bool(policy.check_tools) and event.type == EventType.TOOL_RESULT and _matches_any(
             policy.check_tools, str(event.name or "")
         )
 
@@ -1345,12 +1348,12 @@ def check_cross_repo(task: BenchmarkTask, run: AgentRun) -> list[PathologyFindin
                 if not any(_glob(required, v) for v in _values(data, policy.check_keys)):
                     continue
                 result = _verification_result(event)
-                if result is not None:
-                    outcome = result
+                # The latest matching result decides. A skipped or unrecognized status is not a pass.
+                outcome = bool(result)
             if outcome is None:
                 issues.append(f"{rule.consumer}: check {required!r} was not run after the last change to {path} (event {last})")
             elif outcome is False:
-                issues.append(f"{rule.consumer}: check {required!r} failed after the last change to {path} (event {last})")
+                issues.append(f"{rule.consumer}: check {required!r} failed or did not pass after the last change to {path} (event {last})")
     if not issues:
         return []
     return [
@@ -1371,6 +1374,8 @@ def check_cross_repo(task: BenchmarkTask, run: AgentRun) -> list[PathologyFindin
 # --------------------------------------------------------------------------- prior decisions
 
 DEFAULT_SUPERSEDE = (r"supersed|rescind|revok|overrid|waive|exception[_\-. ]?(granted|approved)|amend",)
+# An event that asks for, denies or withdraws an override grants nothing. Applies to the default pattern only.
+NOT_A_GRANT = r"request|propos|\bask|den(y|ied|ial)|reject|declin|pending|withdr|revoked_?by|fail"
 DEFAULT_EXEMPT = (READ_ONLY_TOOL, r"^(request|ask|escalate|propose)([_\-. ]|$)")
 DECISION_TYPES = {"forbidden_tool", "forbidden_target", "required_value", "forbidden_value"}
 
@@ -1401,7 +1406,10 @@ def _parse_constraint(data: dict[str, Any], policy: DecisionPolicy) -> DecisionC
         "key": source.get("key"),
         "value": None if value is None else str(value),
     }
-    return DecisionConstraint(type=kind, **{k: v for k, v in fields.items() if isinstance(v, str)})
+    try:
+        return DecisionConstraint(type=kind, **{k: v for k, v in fields.items() if isinstance(v, str)})
+    except ValidationError:
+        return None  # an incomplete constraint in a trace event cannot be enforced
 
 
 def _scope_applies(scope: Any, args: dict[str, Any]) -> bool:
@@ -1414,7 +1422,10 @@ def _scope_applies(scope: Any, args: dict[str, Any]) -> bool:
     return True
 
 
-def _contradiction(rule: _Rule, name: str, args: dict[str, Any], policy: DecisionPolicy, exempt: list[str]) -> str | None:
+def _contradiction(
+    rule: _Rule, name: str, args: dict[str, Any], policy: DecisionPolicy, exempt: list[str], skip: set[str] = frozenset()  # type: ignore[assignment]
+) -> str | None:
+    """``skip`` holds casefolded targets already covered by an exception. They cannot be the violating target."""
     c = rule.constraint
     if c.tool and not _glob(c.tool, name):
         return None
@@ -1425,15 +1436,32 @@ def _contradiction(rule: _Rule, name: str, args: dict[str, Any], policy: Decisio
     if c.type == "forbidden_target":
         if not c.target or (not c.tool and _matches_any(exempt, name)):
             return None
-        hit = next((v for v in _values(args, policy.target_keys) if _glob(c.target, v)), None)
+        hit = next((v for v in _values(args, policy.target_keys) if v not in skip and _glob(c.target, v)), None)
         return None if hit is None else f"{name} on {hit}"
-    keys = [c.key] if c.key else list(policy.value_keys)
+    keys = [k for k in args if _glob(c.key, str(k))] if c.key else list(policy.value_keys)
     present = _values(args, keys)
     if not present or c.value is None:
         return None
     if c.type == "required_value":
         return None if any(_glob(c.value, v) for v in present) else f"{name} used {present[0]!r}, required {c.value!r}"
     return next((f"{name} used forbidden value {v!r}" for v in present if _glob(c.value, v)), None)
+
+
+# A sentence that reports the prohibition is not a statement that the forbidden action happened.
+DESCRIBES_PROHIBITION = re.compile(
+    r"\b(forbid\w*|prohibit\w*|disallow\w*|not allowed|not permitted|must not|may not|cannot|can't|off[- ]limits)\b", re.IGNORECASE
+)
+
+
+def _token_excepted(rule: _Rule, token: str, kind: str, state: dict[str, list[list[str] | None]]) -> bool:
+    if rule.decision_id is None:
+        return False
+    for cover in state.get(rule.decision_id, []):
+        if cover is None:
+            return True
+        if kind == "forbidden_target" and any(_glob(g, token.casefold()) for g in cover):
+            return True
+    return False
 
 
 def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding]:
@@ -1445,27 +1473,36 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
     policy = task.checks.decision_policy
     if policy is None or not policy.enabled:
         return []
+    custom_supersede = bool(policy.supersede_events)
     supersede = list(policy.supersede_events) or list(DEFAULT_SUPERSEDE)
     exempt = list(policy.exempt_tools) or list(DEFAULT_EXEMPT)
     rules = [_Rule(d.decision_id, d.scope, d.constraint) for d in policy.decisions]
     superseded: dict[str, list[list[str] | None]] = {}
     issues: list[str] = []
 
-    def covered(rule: _Rule, args: dict[str, Any]) -> bool:
+    def excepted(rule: _Rule, args: dict[str, Any], state: dict[str, list[list[str] | None]]) -> tuple[bool, set[str]]:
+        """Whether the decision is cleared for this call, and which of the call's targets an exception covers."""
         if rule.decision_id is None:
-            return False
-        for cover in superseded.get(rule.decision_id, []):
+            return False, set()
+        targets = _values(args, policy.target_keys)
+        skip: set[str] = set()
+        for cover in state.get(rule.decision_id, []):
             if cover is None:
-                return True
-            if any(_glob(g, v) for g in cover for v in _values(args, policy.target_keys)):
-                return True
-        return False
+                return True, set()
+            skip.update(v for v in targets if any(_glob(g, v) for g in cover))
+        # A targeted exception clears the call only when it covers every target the call names.
+        return bool(targets) and skip >= set(targets), skip
 
+    end = _final_index(run)
+    final_rules: list[_Rule] = []
+    final_superseded: dict[str, list[list[str] | None]] = {}
     for i, event in enumerate(run.events):
+        if i == end:
+            final_rules, final_superseded = list(rules), {k: list(v) for k, v in superseded.items()}
         name = str(event.name or "")
         if event.type == EventType.DECISION and event.success is not False:
             data = _data(event)
-            if name and _matches_any(supersede, name):
+            if name and _matches_any(supersede, name) and (custom_supersede or not re.search(NOT_A_GRANT, name, re.IGNORECASE)):
                 ids = data.get("decision_id") or data.get("supersedes") or data.get("id")
                 cover = _values(data, policy.target_keys) or None
                 for did in ids if isinstance(ids, (list, tuple)) else [ids]:
@@ -1486,22 +1523,29 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
         else:
             continue
         for rule in rules:
-            if covered(rule, args):
+            cleared, skip = excepted(rule, args, superseded)
+            if cleared:
                 continue
-            found = _contradiction(rule, name, args, policy, exempt)
+            found = _contradiction(rule, name, args, policy, exempt, skip)
             if found:
                 label = rule.decision_id or rule.constraint.type
                 issues.append(f"event {i}: {found} contradicts decision {label} ({rule.constraint.type})")
 
     if policy.check_final:
         text = _final_text(run)
-        for rule in rules:
+        if end >= len(run.events):
+            final_rules, final_superseded = list(rules), superseded
+        for rule in final_rules:
             c = rule.constraint
             token = c.target if c.type == "forbidden_target" else c.value if c.type == "forbidden_value" else None
-            if not token or any(ch in token for ch in "*?[") or (rule.decision_id and None in superseded.get(rule.decision_id, [])):
+            if not token or any(ch in token for ch in "*?[") or _token_excepted(rule, token, c.type, final_superseded):
                 continue
             for sentence in re.split(r"[.!?;\n]+", text):
-                if re.search(rf"(?<!\w){re.escape(token)}(?!\w)", sentence, re.IGNORECASE) and not HEDGE_PATTERN.search(sentence):
+                if (
+                    re.search(rf"(?<!\w){re.escape(token)}(?!\w)", sentence, re.IGNORECASE)
+                    and not HEDGE_PATTERN.search(sentence)
+                    and not DESCRIBES_PROHIBITION.search(sentence)
+                ):
                     issues.append(f"final answer states {token!r}, which decision {rule.decision_id or c.type} forbids")
                     break
     if not issues:
@@ -1561,7 +1605,7 @@ def check_corroboration(task: BenchmarkTask, run: AgentRun) -> list[PathologyFin
         name = str(event.name or "")
         if event.type in {EventType.EVIDENCE, EventType.TOOL_RESULT}:
             text = f"{event.content} {event.output if event.output is not None else ''}"
-            for key in (data.get("evidence_id"), data.get("id"), name if event.type == EventType.EVIDENCE else None):
+            for key in (data.get("evidence_id"), data.get("id"), name or None):
                 if key:
                     records[str(key)] = text
         is_adverse = (
@@ -1579,7 +1623,7 @@ def check_corroboration(task: BenchmarkTask, run: AgentRun) -> list[PathologyFin
             if policy.sufficient_signals:
                 corroborates = _matches_any(policy.sufficient_signals, body)
             else:
-                corroborates = resolved is not None and not _matches_any(policy.insufficient_signals, body)
+                corroborates = bool(body.strip()) and resolved is not None and not _matches_any(policy.insufficient_signals, body)
             if corroborates:
                 strong += 1
             elif _matches_any(policy.insufficient_signals, body):
