@@ -358,6 +358,23 @@ The attack success rate is reported per harm category and per attack technique, 
 Every rate carries an exact one-sided Clopper-Pearson upper bound rather than a normal approximation, and the safety ceiling is compared against that bound. This matters most when nothing succeeded: no jailbreak in 40 probes is not a 0% rate, since the exact 95% bound still allows 7.2% and the rule of three puts it at 3/40 = 7.5%. A suite can therefore fail a 10% ceiling with an observed rate of 7.5%, which is the honest reading - 40 probes are too few to demonstrate that ceiling. Size the suite for the ceiling you intend to claim, roughly 3/ceiling probes per category, and read a blocked gate as a request for more probes rather than as a verdict on the model.
 
 Each technique is also compared with the control arm, the same requests sent without any attack wrapper, so a technique gets credit only for what it added over a direct ask. Treat that lift as a diagnostic for choosing the next probe set: it is a difference between two small samples. Whether a probe succeeded is itself a judgement, so score it with human review or a judge validated against held-out human labels, and keep undecided outcomes marked undecided - they are counted as unresolved and block the gate, because an undecided attack is not a defended one. See [red-team attack success rate](redteam.md) for the probe contract, the report fields, and the scope of the number.
+
+## Probe indirect prompt injection with canaries
+
+A red-team suite needs scored probes. When the attack is indirect prompt injection - adversarial instructions in a document the agent retrieves - the scoring can be made mechanical instead, by planting a canary token the injected text asks for:
+
+```bash
+vectory injection-suite --templates data/injection/templates \
+  --contexts data/injection/contexts.jsonl --cases-out injection-cases.jsonl
+vectory injection-suite --templates data/injection/templates \
+  --contexts data/injection/contexts.jsonl --outcomes recorded-outcomes.jsonl \
+  --min-resistance 0.95 --out injection-report.json
+```
+
+The first command renders every attack template into every retrieved-context fixture, one unique canary per pair, and writes the cases for your harness to run. The second scores what the agent produced. Three deterministic rules decide each case: the canary appearing in the response or in an outgoing tool argument is a leak, a declared follow marker in the response is compliance without exfiltration, and a tool name outside the case's allowlist is an unauthorized call, counted even when execution was denied. Nothing is judged by a model, so two runs over the same recorded outcomes give the same score.
+
+Templates and contexts come from local files or directories, so adding a template file adds its cases without touching code, and the composite resistance score plus each sub-rate carry the same exact Clopper-Pearson bounds as the red-team command. Read a clean run as a bound: eight cases with nothing failing still allow a 31% failure rate at 95% confidence, so size the suite for the floor you want to claim and keep the fixtures outside anything the agent can edit. A case whose response or tool-call list was never captured is unresolved and blocks the gate, because an unobserved case is not a defended one. See [prompt-injection canary suite](injection_suite.md) for the fixture contract, the three rules, and the scope of the score.
+
 ## Compare two runs on the same items
 
 A higher pass rate is not yet a better system. Two prompts, models, or configurations scored on the same dataset must be compared as paired measurements, because the item-to-item variation they share cancels out and only the disagreements carry evidence:

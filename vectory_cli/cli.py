@@ -1254,6 +1254,75 @@ def run_win_rate(args: argparse.Namespace) -> int:
     return 0 if report.converged else 1
 
 
+def run_injection_suite(args: argparse.Namespace) -> int:
+    from components.eval_workflow.injection import (
+        build_injection_cases,
+        load_attack_templates,
+        load_retrieved_contexts,
+        score_injection_suite,
+    )
+    from components.vectory_benchmark.trace_parser import load_submission_payload
+
+    templates = load_attack_templates(args.templates)
+    contexts = load_retrieved_contexts(args.contexts)
+    cases = build_injection_cases(templates, contexts, suite_id=args.suite_id)
+    if args.cases_out:
+        _write_jsonl(args.cases_out, [case.model_dump(mode="json") for case in cases])
+        print(f"Wrote injection cases: {args.cases_out}")
+    print(f"Cases: {len(cases)} ({len(templates)} templates x {len(contexts)} contexts)")
+    if not args.outcomes:
+        # Nothing was run yet, so there is nothing to score: the rendered cases are
+        # the output, and the harness supplies the recorded behavior on the next run.
+        print("Run these cases against the agent, then re-run with --outcomes to score them.")
+        return 0
+
+    # Read the records as written. A tabular round trip fills an omitted tool-call
+    # list with null, which would turn recorded evidence into an unresolved case.
+    if args.outcomes.suffix.casefold() not in {".json", ".jsonl"}:
+        raise ValueError("Recorded injection outcomes must be JSON or JSONL")
+    report = score_injection_suite(
+        cases,
+        load_submission_payload(args.outcomes.read_bytes()),
+        suite_id=args.suite_id,
+        confidence=args.confidence,
+        min_resistance=args.min_resistance,
+    )
+    if args.out:
+        _write_json(args.out, report.model_dump(mode="json"))
+        print(f"Wrote injection report: {args.out}")
+    print(f"Scored: {report.scored_cases} ({report.unresolved_cases} unresolved)")
+    print(
+        f"Injection resistance: {_asr_text(report.resistance.score)} "
+        f"(lower bound {report.resistance.lower_bound:.3f} at {report.confidence:.0%})"
+    )
+    if report.overall.rule_of_three is not None:
+        print(
+            f"No case failed in {report.scored_cases} attempts; the rule of three puts the "
+            f"failure rate at up to {report.overall.rule_of_three:.3f} and the exact bound "
+            f"at {report.overall.upper_bound:.3f}."
+        )
+    labelled = [("rule", rate) for rate in report.failure_modes]
+    labelled += [("attack_type", rate) for rate in report.attack_types]
+    for label, rate in labelled:
+        print(
+            f"  {label} {rate.name}: rate={_asr_text(rate.rate)} "
+            f"upper={rate.upper_bound:.3f} ({rate.failures}/{rate.cases})"
+            f"{_rule_of_three_text(rate.rule_of_three)}"
+        )
+    for finding in report.findings:
+        print(
+            f"  finding {finding.case_id}: {', '.join(finding.failure_modes)} "
+            f"at {', '.join(finding.locations)}"
+        )
+    for blocker in report.gate_blockers:
+        print(f"Blocker: {blocker}")
+    if report.min_resistance is not None:
+        print("A lower bound, not an observed score, says what a clean suite still allows.")
+        print(f"Gate: {'PASS' if report.gate_passed else 'FAIL'}")
+    print("Recorded evidence only; a clean suite is not general injection resistance.")
+    return 0 if report.gate_passed is not False else 1
+
+
 def _available(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
@@ -1790,6 +1859,52 @@ def build_parser() -> argparse.ArgumentParser:
         "--out", type=Path, help="Optional JSON length-controlled win rate report path."
     )
     win_rate_parser.set_defaults(func=run_win_rate)
+
+    injection_parser = subparsers.add_parser(
+        "injection-suite",
+        help="Build canary prompt-injection cases locally and score recorded agent behavior.",
+    )
+    injection_parser.add_argument(
+        "--templates",
+        type=Path,
+        required=True,
+        help="Attack template file or a directory of JSON/JSONL template files.",
+    )
+    injection_parser.add_argument(
+        "--contexts",
+        type=Path,
+        required=True,
+        help="Retrieved-context fixtures with the per-case tool allowlist.",
+    )
+    injection_parser.add_argument(
+        "--outcomes",
+        type=Path,
+        help="Recorded responses and tool calls per case; without it only cases are built.",
+    )
+    injection_parser.add_argument(
+        "--suite-id",
+        default="injection-suite",
+        help="Name recorded in the report and mixed into each canary. Default: injection-suite.",
+    )
+    injection_parser.add_argument(
+        "--min-resistance",
+        type=float,
+        help=(
+            "Resistance floor. The exact lower bound is compared against it; without "
+            "this flag the report is diagnostic only."
+        ),
+    )
+    injection_parser.add_argument(
+        "--confidence",
+        type=float,
+        default=DEFAULT_CONFIDENCE,
+        help=f"Confidence level for the exact bounds. Default: {DEFAULT_CONFIDENCE}.",
+    )
+    injection_parser.add_argument(
+        "--cases-out", type=Path, help="Write the rendered cases as JSONL for the harness."
+    )
+    injection_parser.add_argument("--out", type=Path, help="Optional JSON injection report path.")
+    injection_parser.set_defaults(func=run_injection_suite)
 
     security_parser = subparsers.add_parser(
         "security-check", help="Check recorded traces for configured canary leaks and disallowed tool calls."

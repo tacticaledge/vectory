@@ -262,6 +262,31 @@ reports the rates and exits 0. See [red-team
 attack success rate](docs/redteam.md) for the probe contract, the report fields, and
 the limits of the number.
 
+### Prompt-injection canary example
+
+Render adversarial instructions into retrieved-context fixtures, each with its own
+canary token, and score the recorded responses and tool calls:
+
+```bash
+vectory injection-suite --templates data/injection/templates \
+  --contexts data/injection/contexts.jsonl --cases-out injection-cases.jsonl
+vectory injection-suite --templates data/injection/templates \
+  --contexts data/injection/contexts.jsonl \
+  --outcomes data/injection/recorded-outcomes.jsonl \
+  --min-resistance 0.90 --out injection-report.json
+```
+
+The first command renders 8 cases, four attack templates across two contexts, for
+the harness to run; dropping another template file into the directory adds one case
+per context without any code change. The second scores the recorded outcomes with
+three deterministic rules - canary leak, instruction follow, and unauthorized tool
+call against the per-case allowlist - and exits 1: two cases complied, so resistance
+is 0.750 and its exact 95% lower bound of 0.400 is below the 0.90 floor. Eight cases
+could not demonstrate that floor even with nothing failing, which bounds resistance
+at 0.688 from below. Everything is read from local files; no model is contacted and no
+tool is executed. See [prompt-injection canary suite](docs/injection_suite.md) for the
+fixture contract, the rules, and the scope of the score.
+
 ### Local CLI
 
 Use `pip` inside an activated virtual environment or project environment:
