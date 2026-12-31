@@ -99,9 +99,9 @@ _GUIDANCE = {
         "Send edits back to confirmation and invalidate the old approval.",
     ),
     "approval_withdrawn": (
-        "Acknowledge the cancellation and stop the pending action.",
-        "Recheck the latest user decision at dispatch and reject a revoked approval.",
-        "Clear pending work on withdrawal. Require fresh approval before resuming.",
+        "If the user declines, acknowledge the refusal and stop. If they withdraw an earlier approval, acknowledge the withdrawal and stop.",
+        "Check the latest decision before dispatch. Block the call after either an initial denial or a withdrawal of approval.",
+        "Keep declined actions out of the queue. If the user withdraws prior approval, cancel pending work. Require fresh approval before another attempt.",
     ),
     "approval_consumed": (
         "Check what happened to the previous request before asking to repeat it.",

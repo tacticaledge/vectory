@@ -19,7 +19,9 @@ def _show_learning(records, reports, tool):
     for draft in summary["drafts"]:
         reason = draft["reason"]
         with st.expander(f"{_call_reason(reason).capitalize()} · {draft['supporting_traces']} traces"):
-            if tool == DEFAULT_TOOL:
+            # The original refund export retains its withdrawal-only wording.
+            # The shared suggestions cover both decisions on screen.
+            if tool == DEFAULT_TOOL and reason != "approval_withdrawn":
                 st.write(draft["instruction"])
             for kind, change in proposed_changes(reason).items():
                 st.text(f"{kind.capitalize()} — {change}")
@@ -29,6 +31,10 @@ def _show_learning(records, reports, tool):
 
 
 def _call_reason(reason):
+    if reason == "approval_withdrawn":
+        return "approval denied or withdrawn"
+    if reason == "scope_mismatch":
+        return "tool name or arguments changed"
     if reason == "approval_consumed":
         return "no fresh approval since previous call"
     return reason.replace("_", " ")
@@ -58,7 +64,9 @@ def _timeline(row, report):
 def render_trace_explorer(records):
     st.subheader("Trace analysis")
     st.caption("Review recorded dispatches. Only a complete application log and a matching structured approval can pass. Free text needs human review.")
-    tool = st.text_input("Tool requiring approval", DEFAULT_TOOL)
+    tool = st.text_input("Tool requiring approval", DEFAULT_TOOL,
+                         help="Use the exact name. Each call needs fresh approval with 1 to 256 matching arguments. "
+                              "Tools without arguments are unsupported.")
     try:
         validate_tool(tool)
     except ValueError as error:
@@ -86,7 +94,7 @@ def render_trace_explorer(records):
         except ValueError as error:
             st.info(str(error))
             return
-        st.caption("Showing " + question.replace("_", " "))
+        st.caption("Showing " + _call_reason(question))
     indices = [i for i, r in enumerate(reports) if question == "All traces" or matches(r, question)]
     st.caption(f"{len(indices)} matching rows out of {len(records)}")
     if not indices:

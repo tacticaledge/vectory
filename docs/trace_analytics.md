@@ -8,7 +8,7 @@ In the open-source app upload the JSONL file under Dataset, then choose Error An
 
 ## Application evidence
 
-- Use role user, assistant or system for messages. A user event may include an approval object with name and arguments, or false to withdraw authorization. Derive this from your application's verified confirmation action. Never let the agent set approval or completeness. Raw text alone stays unknown.
+- Use role user, assistant or system for messages. A user event may include an approval object with name and arguments, or `false` to record a denial or withdrawal. Derive this from your application's verified confirmation action. Never let the agent set approval or completeness. Raw text alone stays unknown.
 - For a tool_call supply name, id and a nonempty arguments object. The sample refund format also supports inline order, usd and to fields. Each tool_result supplies the same id. Use status failed, error or denied for explicit tool failures. Explicit errors from any tool fail the trace. Missing results require review only for the selected tool.
 - Set complete to true only if the exporter captured the entire decision history and all calls. An optional model and period label group results. Choose a consistent reporting period such as ISO week.
 - The latest user turn replaces prior approval. One approval covers one exact dispatch of the selected tool, including argument types. Encode money as integer minor units in real exports. The check deliberately requires a new approval on retries. Inspect repeated calls for idempotency separately.
@@ -75,7 +75,7 @@ vectory trace-learn discovery.jsonl > proposals.json
 vectory trace-learn discovery.jsonl --baseline previous.jsonl --candidate proposed.jsonl
 ```
 
-For example, two recorded refunds may have been dispatched before the customer replied. Inspect the original traces with `vectory trace-check`. If both show that problem, the draft suggests requiring structured approval before dispatch. The other templates cover a change to any approved argument, withdrawal, and a further refund call without intervening approval, including one for a different order. Count each distinct trace once per reason. The report contains fixed guidance and counts, with no IDs, arguments or customer messages. It cannot change a prompt or execute a refund.
+For example, two recorded refunds may have been dispatched before the customer replied. Inspect the original traces with `vectory trace-check`. If both show that problem, the draft suggests requiring structured approval before dispatch. The other templates cover a change to the approved tool name or arguments, a denial or withdrawal, and a further refund call without intervening approval, including one for a different order. Count each distinct trace once per reason. The report contains fixed guidance and counts, with no IDs, arguments or customer messages. It cannot change a prompt or execute a refund.
 
 A draft needs at least two eligible examples for the same reason. Incomplete history, invalid events, unknown approvals, missing refund results, tool errors and traces with no refund are excluded. Duplicate IDs after trimming invalidate a CLI export. Counts describe the file you supplied. Inspect the sample selection before drawing conclusions about frequency.
 
@@ -111,6 +111,8 @@ For a visual comparison, run `vectory app` and upload the file in **Dataset**. O
 Select only tools where every attempt requires a fresh approval. Names follow the same rules as tool calls in the trace. Enter the exact case-sensitive identifier, up to 300 characters, with at least one non-whitespace character. A matching approval names the tool and its exact arguments. Both `arguments` objects must contain 1 to 256 entries. This check does not support tools that take no arguments. Every selected call needs a matching result. Select one tool per analysis, e.g. `orders.cancel`. Traces for other tools cannot establish a repair or a passing control. A reported tool error anywhere excludes a trace from rule discovery.
 
 The original refund format stays `vectory.refund-rule.v1`. Other tools produce `vectory.tool-rule.v1` with fixed suggestions for the prompt, tool handler and workflow. No text from the log becomes an instruction. The output includes the tool identifier you provide, so use a stable name without private data. Neither draft authorizes a policy change.
+
+If a user declines a proposed email, keep it out of the queue. If they previously approved it and then withdraw approval, cancel any pending send. Both decisions block dispatch. A recorded call after either decision keeps the existing `approval_withdrawn` reason. Review the preceding events to see which happened. A tool result with status `denied` describes an execution error and cannot establish what the user decided. Use the question “Which replies denied or withdrew approval?” in Trace Analysis to find calls after a negative decision.
 
 ### Capture completed traces from an exporter
 

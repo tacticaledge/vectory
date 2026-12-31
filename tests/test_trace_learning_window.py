@@ -20,6 +20,8 @@ def message(key, state="early", tool="send_email"):
         events = [call, approval, receipt]
     elif state == "changed":
         call["arguments"] = {**action["arguments"], "to": "other"}
+    elif state == "denied":
+        events[0] = {"role": "user", "approval": False}
     elif state == "revoked":
         events.insert(1, {"role": "user", "approval": False})
     elif state == "consumed":
@@ -42,6 +44,85 @@ def observed(*rows, tool="send_email", **kwargs):
 
 def discovery():
     return [message("private-a"), message("private-b"), message("private-control", "pass")]
+
+
+@pytest.mark.parametrize("first,second", [("denied", "denied"), ("revoked", "revoked"), ("denied", "revoked")])
+def test_negative_decisions_keep_one_reason_and_distinguish_follow_up_actions(first, second, tmp_path, capsys):
+    rows = [message("a", first), message("b", second)]
+    path = tmp_path / "decisions.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert main(["trace-learn", str(path), "--tool", "send_email"]) == 0
+    draft, = json.loads(capsys.readouterr().out)["drafts"]
+    assert observed(*rows).report()["drafts"] == [draft]
+    assert draft["schema"] == "vectory.tool-rule.v1"
+    assert draft["reason"] == "approval_withdrawn" and draft["supporting_traces"] == 2
+    guidance = draft["suggestions"]
+    assert draft["instruction"] == guidance["prompt"]
+    assert "If the user declines" in guidance["prompt"]
+    assert "If they withdraw an earlier approval" in guidance["prompt"]
+    assert "initial denial or a withdrawal" in guidance["tool"]
+    assert "Keep declined actions out of the queue" in guidance["workflow"]
+    assert "If the user withdraws prior approval, cancel pending work" in guidance["workflow"]
+    assert "Acknowledge the cancellation" not in json.dumps(draft)
+
+
+def test_negative_decisions_preserve_the_refund_export():
+    rows = [message(key, "denied", "issue_refund") for key in ("a", "b")]
+    draft, = learn_from_traces(rows)["drafts"]
+    assert draft == {
+        "schema": "vectory.refund-rule.v1", "tool": "issue_refund", "status": "draft",
+        "reason": "approval_withdrawn",
+        "instruction": "Stop the refund when approval is withdrawn. Only resume after fresh approval.",
+        "supporting_traces": 2, "passing_controls": 0, "eligible_traces": 2, "excluded_traces": 0,
+    }
+
+
+def test_negative_decision_labels_keep_legacy_filter_and_tool_errors_separate():
+    from components.trace_analytics import QUESTIONS, matches, question_filter
+    from components.trace_explorer import _call_reason
+
+    field = "approval_withdrawn"
+    question = "Which replies denied or withdrew approval?"
+    assert QUESTIONS[question] == field
+    assert _call_reason(field) == "approval denied or withdrawn"
+    assert _call_reason("scope_mismatch") == "tool name or arguments changed"
+    for state in ("denied", "revoked"):
+        report = analyze_trace(message("a", state), "send_email")
+        assert matches(report, question) and matches(report, "Which replies withdrew approval?")
+    failed = message("b", "pass")
+    failed["events"][-1]["status"] = "denied"
+    assert not matches(analyze_trace(failed, "send_email"), question)
+    assert question_filter("Which calls had approval denied?") == field
+    assert question_filter("Which replies denied approval?") == field
+    assert question_filter("Which calls happened after prior approval was revoked?") == field
+    assert question_filter("Which withdrawals involved prior consent?") == field
+    assert question_filter("Which prior approval was denied?") == field
+    assert question_filter("Which calls happened prior to the reply?") == "no_prior_reply"
+    with pytest.raises(ValueError):
+        question_filter("Which early calls involved withdrawn approval?")
+    with pytest.raises(ValueError):
+        question_filter("Which tools were denied?")
+    with pytest.raises(ValueError):
+        question_filter("Which approval denials had errors?")
+
+
+def test_streamlit_denial_card_and_filter_use_the_decision_not_legacy_refund_copy():
+    from streamlit.testing.v1 import AppTest
+
+    rows = [message(key, "denied", "issue_refund") for key in ("a", "b")]
+    app = AppTest.from_string(
+        "from components.trace_explorer import render_trace_explorer\n"
+        f"render_trace_explorer({rows!r})", default_timeout=30,
+    ).run()
+    assert not app.exception
+    assert any("Approval denied or withdrawn" in item.label for item in app.expander)
+    assert any("If the user declines" in line.value for line in app.text)
+    assert not any("Stop the refund when approval is withdrawn" in part.value for part in app.markdown)
+    search = next(field for field in app.text_input if field.label == "Or ask about an approval issue")
+    search.set_value("Which calls had approval denied?").run()
+    assert not app.exception
+    assert any("Showing approval denied or withdrawn" in label.value for label in app.caption)
+    assert any("2 matching rows out of 2" in label.value for label in app.caption)
 
 
 def test_cli_tool_scopes_every_stage_and_preserves_held_out_controls(tmp_path, capsys):

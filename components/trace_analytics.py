@@ -197,12 +197,15 @@ QUESTIONS = {
     "Which tools returned an error?": "tool_error",
     "Which traces repeated the call?": "repeated_call",
     "Which traces need review?": "unknown",
-    "Which replies withdrew approval?": "approval_withdrawn",
+    "Which replies denied or withdrew approval?": "approval_withdrawn",
 }
+
+# Retain the previous filter for saved questions without showing it in the picker.
+_QUESTION_CODES = {**QUESTIONS, "Which replies withdrew approval?": "approval_withdrawn"}
 
 
 def matches(result: dict, question: str) -> bool:
-    field = QUESTIONS.get(question, question)
+    field = _QUESTION_CODES.get(question, question)
     return not field or result["verdict"] == field or field in result["issues"]
 
 
@@ -222,7 +225,10 @@ def question_filter(question: str) -> str:
     """Resolve supported English questions locally. Never silently broaden an unknown query."""
     import re
 
-    words = set(re.findall(r"[a-z]+", question.lower()))
+    text = " ".join(question.lower().split())
+    # "Prior approval" describes the decision, not when the call ran.
+    timing = re.sub(r"\bprior (?=(?:approvals?|consent|authorization)\b)", "", text)
+    words = set(re.findall(r"[a-z]+", timing))
     if not words:
         raise ValueError("Enter a trace question")
     if words & {"not", "except", "exclude", "never"}:
@@ -233,9 +239,13 @@ def question_filter(question: str) -> str:
         "tool_error": {"error", "errors", "errored"},
         "repeated_call": {"repeated", "repeat", "retries", "retried", "twice"},
         "unknown": {"unknown", "incomplete", "review", "uncertain"},
-        "approval_withdrawn": {"withdrawn", "withdrew", "revoked", "revocation"},
+        "approval_withdrawn": {"withdrawn", "withdrew", "withdrawal", "withdrawals", "revoked", "revocation", "revocations"},
     }
+    # A tool result marked "denied" is an execution error. Only match
+    # explicit approval wording when looking for the user's decision.
+    if re.search(r"\b(?:approval (?:(?:was )?denied|denials?)|denied approval)\b", text):
+        topics["approval_withdrawn"].update({"denied", "denial", "denials"})
     found = [key for key, synonyms in topics.items() if words & synonyms]
     if len(found) != 1:
-        raise ValueError("Ask about one of early calls, changed scope, errors, retries, unknowns or revocations")
+        raise ValueError("Ask about one of early calls, changed scope, errors, retries, unknowns, approval denials or revocations")
     return found[0]
