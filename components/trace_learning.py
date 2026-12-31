@@ -7,8 +7,74 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 from threading import Lock
+from typing import Literal, TypedDict
 
 from .trace_analytics import DEFAULT_TOOL, _digest, analyze_trace
+
+Observation = frozenset[str] | None
+
+
+class ChangeSuggestions(TypedDict):
+    prompt: str
+    tool: str
+    workflow: str
+
+
+class _OptionalGuidance(TypedDict, total=False):
+    suggestions: ChangeSuggestions
+
+
+class ApprovalDraft(_OptionalGuidance):
+    schema: Literal["vectory.refund-rule.v1", "vectory.tool-rule.v1"]
+    status: Literal["draft"]
+    tool: str
+    reason: str
+    instruction: str
+    supporting_traces: int
+    eligible_traces: int
+    excluded_traces: int
+    passing_controls: int
+
+
+class PairedResult(TypedDict):
+    reason: str
+    pairs: int
+    fixed: int
+    passing_baseline_controls: int
+    unresolved: int
+    remaining_failures: int
+    regressions: int
+    status: Literal["ready_for_human_review", "needs_work"]
+
+
+class Measurement(TypedDict):
+    total: int
+    eligible: int
+    excluded: int
+    failures: int
+    failure_rate: float | None
+    by_reason: dict[str, int]
+
+
+class FollowUp(TypedDict):
+    discovery: Measurement
+    observed: Measurement
+    failure_rate_change: float | None
+
+
+class _LearningSummary(TypedDict):
+    eligible_traces: int
+    excluded_traces: int
+    passing_controls: int
+    drafts: list[ApprovalDraft]
+
+
+class LearningReport(_LearningSummary, total=False):
+    tool: str
+    comparisons: list[PairedResult]
+    follow_up: FollowUp
+    measurement: Measurement
+
 
 RULES = {
     "no_prior_reply": "Require structured customer approval before dispatching a refund.",
@@ -79,18 +145,18 @@ def _reasons(report):
     return {c["reason"] for c in report["calls"] if c["verdict"] == "fail"}
 
 
-def proposed_changes(reason: str) -> dict[str, str]:
+def proposed_changes(reason: str) -> ChangeSuggestions:
     """Return fixed changes to test without quoting any trace content."""
     prompt, guard, workflow = _GUIDANCE[reason]
-    return dict(prompt=prompt, tool=guard, workflow=workflow)
+    return ChangeSuggestions(prompt=prompt, tool=guard, workflow=workflow)
 
 
-def _observation(report):
+def _observation(report: dict) -> Observation:
     # None is excluded, an empty set is a control. Count a reason once per trace.
     return frozenset(_reasons(report)) if _eligible(report) else None
 
 
-def _summary(tool, observations):
+def _summary(tool: str, observations: Iterable[Observation]) -> LearningReport:
     failures = Counter()
     total = eligible = controls = 0
     for reasons in observations:
@@ -100,25 +166,29 @@ def _summary(tool, observations):
         eligible += 1
         controls += int(not reasons)
         failures.update(reasons)
-    summary = dict(eligible_traces=eligible, excluded_traces=total - eligible, passing_controls=controls)
-    drafts = []
+    drafts: list[ApprovalDraft] = []
     for reason, instruction in RULES.items():
         if failures[reason] < 2:
             continue
-        data = dict(reason=reason, instruction=instruction, supporting_traces=failures[reason], **summary)
-        if tool == DEFAULT_TOOL:
-            drafts.append(dict(schema="vectory.refund-rule.v1", status="draft", tool=tool, **data))
-        else:
+        draft = ApprovalDraft(
+            schema="vectory.refund-rule.v1" if tool == DEFAULT_TOOL else "vectory.tool-rule.v1",
+            status="draft", tool=tool, reason=reason, instruction=instruction,
+            supporting_traces=failures[reason], eligible_traces=eligible,
+            excluded_traces=total - eligible, passing_controls=controls,
+        )
+        if tool != DEFAULT_TOOL:
             suggestions = proposed_changes(reason)
-            data.update(instruction=suggestions["prompt"], suggestions=suggestions)
-            drafts.append(dict(schema="vectory.tool-rule.v1", status="draft", tool=tool, **data))
-    result = {**summary, "drafts": drafts}
+            draft["instruction"] = suggestions["prompt"]
+            draft["suggestions"] = suggestions
+        drafts.append(draft)
+    result = LearningReport(eligible_traces=eligible, excluded_traces=total - eligible,
+                            passing_controls=controls, drafts=drafts)
     if tool != DEFAULT_TOOL:
         result["tool"] = tool
     return result
 
 
-def _review_drafts(records, reports, tool):
+def _review_drafts(records: Iterable[dict], reports: Iterable[dict], tool: str) -> LearningReport:
     """Reuse the explorer's reports, excluding every instance of a duplicate."""
     validate_tool(tool)
     keys = []
@@ -134,26 +204,27 @@ def _review_drafts(records, reports, tool):
     ))
 
 
-def _rates(observations):
+def _rates(observations: Iterable[Observation]) -> Measurement:
     rows = list(observations)
     eligible = [reasons for reasons in rows if reasons is not None]
     failures = sum(bool(reasons) for reasons in eligible)
-    return dict(total=len(rows), eligible=len(eligible), excluded=len(rows) - len(eligible),
+    return Measurement(total=len(rows), eligible=len(eligible), excluded=len(rows) - len(eligible),
                 failures=failures, failure_rate=failures / len(eligible) if eligible else None,
                 by_reason={name: sum(name in reasons for reasons in eligible) for name in RULES})
 
 
-def _follow_up(previous, current):
+def _follow_up(previous: dict[str, Observation], current: dict[str, Observation]) -> FollowUp:
     if previous.keys() & current.keys():
         raise ValueError("Follow-up trace IDs overlap discovery")
     before, after = _rates(previous.values()), _rates(current.values())
     change = None
-    if before["eligible"] and after["eligible"]:
-        change = after["failure_rate"] - before["failure_rate"]
+    initial, final = before["failure_rate"], after["failure_rate"]
+    if initial is not None and final is not None:
+        change = final - initial
     return {"discovery": before, "observed": after, "failure_rate_change": change}
 
 
-def _compare(discovery, baseline, candidate, reason):
+def _compare(discovery, baseline, candidate, reason: str) -> PairedResult:
     """Measure targeted repairs and regressions without executing the agent or any tools."""
     if baseline.keys() != candidate.keys() or not baseline:
         raise ValueError("Provide the same nonempty set of trace IDs in both held-out runs")
@@ -178,12 +249,12 @@ def _compare(discovery, baseline, candidate, reason):
         elif reason in _reasons(before):
             fixed += 1
     reviewable = fixed > 0 and controls > 0 and not (unresolved or remaining or regressions)
-    return dict(reason=reason, pairs=len(baseline), fixed=fixed, passing_baseline_controls=controls,
+    return PairedResult(reason=reason, pairs=len(baseline), fixed=fixed, passing_baseline_controls=controls,
                 unresolved=unresolved, remaining_failures=remaining, regressions=regressions,
                 status="ready_for_human_review" if reviewable else "needs_work")
 
 
-def _paired(tool, discovery, baseline, candidate):
+def _paired(tool, discovery, baseline, candidate) -> LearningReport:
     result = _summary(tool, discovery.values())
     if not result["drafts"]:
         raise ValueError("No recurring approval failures to evaluate")
@@ -195,13 +266,13 @@ def _paired(tool, discovery, baseline, candidate):
 
 def learn_from_traces(records: Iterable[dict], *, tool: str = DEFAULT_TOOL,
                       baseline: Iterable[dict] | None = None, candidate: Iterable[dict] | None = None,
-                      follow_up: Iterable[dict] | None = None) -> dict:
+                      follow_up: Iterable[dict] | None = None) -> LearningReport:
     """Learn from one tool's ordered records and optionally compare independent evidence."""
     validate_tool(tool)
     if (baseline is None) != (candidate is None):
         raise ValueError("Supply --baseline and --candidate together")
     discovery = _reports(records, tool, aggregate=True)
-    if baseline is not None:
+    if baseline is not None and candidate is not None:
         before, after = _reports(baseline, tool), _reports(candidate, tool)
         result = _paired(tool, discovery, before, after)
     else:
@@ -228,7 +299,7 @@ class TraceLearningWindow:
         self._tool = validate_tool(tool)
         self._capacity = capacity
         self._lock = Lock()
-        self._observations: dict[str, frozenset[str] | None] = {}
+        self._observations: dict[str, Observation] = {}
         self._signatures: dict[str, str] = {}
         self._invalid = False
 
@@ -264,19 +335,21 @@ class TraceLearningWindow:
             self._check_valid()
             return self._observations.copy()
 
-    def report(self) -> dict:
+    def report(self) -> LearningReport:
         observations = self._snapshot()
-        return {"tool": self.tool, **_summary(self.tool, observations.values()),
-                "measurement": _rates(observations.values())}
+        result = _summary(self.tool, observations.values())
+        result["tool"] = self.tool
+        result["measurement"] = _rates(observations.values())
+        return result
 
-    def follow_up(self, later: TraceLearningWindow) -> dict:
+    def follow_up(self, later: TraceLearningWindow) -> FollowUp:
         """Compare independent observed windows. Selection changes can affect these rates."""
         if later.tool != self.tool or later is self:
             raise ValueError("Provide separate review windows for the same tool")
         return _follow_up(self._snapshot(), later._snapshot())
 
     def replay(self, cases: Iterable[dict], *, baseline: Callable[[dict], dict],
-               candidate: Callable[[dict], dict]) -> dict:
+               candidate: Callable[[dict], dict]) -> LearningReport:
         """Run trusted, caller-provided offline simulators on separate copies of each fresh case.
 
         This process does not sandbox Python. Do not supply live tools or untrusted
@@ -306,8 +379,11 @@ class TraceLearningWindow:
             return results
 
         before, after = evaluate(baseline), evaluate(candidate)
-        # An exporter may keep delivering traces while the simulators run.
-        # Never return a review decision if the discovery evidence changed.
-        if self._snapshot() != discovery:
-            raise ValueError("Discovery changed during replay. Use a completed window")
-        return _paired(self.tool, discovery, before, after)
+        result = _paired(self.tool, discovery, before, after)
+        # Allow ingestion throughout simulation and comparison. Publish only
+        # while this exact discovery set is still valid under the writer lock.
+        with self._lock:
+            self._check_valid()
+            if self._observations != discovery:
+                raise ValueError("Discovery changed during replay. Use a completed window")
+            return result

@@ -232,3 +232,29 @@ def test_streamlit_discovers_the_bundled_email_failures_and_switches_back():
     assert any("Download draft rule" == d.label for d in app.get("download_button"))
     select("issue_refund")
     assert not any("Download draft rule" == d.label for d in app.get("download_button"))
+
+
+@pytest.mark.parametrize("invalidate", [True, False])
+def test_last_window_check_covers_comparison_itself(monkeypatch, invalidate):
+    import components.trace_learning as learning
+
+    window = observed(*discovery())
+    compare = learning._paired
+
+    def during_comparison(*args):
+        result = compare(*args)
+        assert result["comparisons"][0]["status"] == "ready_for_human_review"
+        if invalidate:
+            with pytest.raises(ValueError, match="Conflicting"):
+                window.on_trace_end(message("private-a", "pass"))
+        else:
+            window.on_trace_end(message("late"))
+        return result
+
+    monkeypatch.setattr(learning, "_paired", during_comparison)
+    with pytest.raises(ValueError, match="invalid window|changed during replay"):
+        window.replay(
+            [{"trace_id": "delay"}, {"trace_id": "normal"}],
+            baseline=lambda c: message(c["trace_id"], "early" if c["trace_id"] == "delay" else "pass"),
+            candidate=lambda c: message(c["trace_id"], "pass"),
+        )

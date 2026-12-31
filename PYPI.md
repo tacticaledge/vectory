@@ -28,9 +28,9 @@ Download the [sample export](https://github.com/tacticaledge/vectory/blob/v1.16.
 
 **How do I read the timeline?** A timestamp can be missing, and clock skew can put a child span before its parent. Use span IDs to check relationships. A `possible_replay_of_span` hint marks potential repeated history. The importer keeps the message so you can decide whether it represents a new turn. Check the original application log before drawing conclusions about user approval. Imported spans alone cannot establish that the log is complete.
 
-## Learn from refund traces
+## Learn from approval failures
 
-### Learn from approval failures
+### Email approvals
 
 Download [three synthetic email traces](https://github.com/tacticaledge/vectory/blob/v1.16.1/data/trace_analytics/email-approvals.jsonl) as `email-approvals.jsonl`. The first two sends happen before approval. The third waits. Check the proposed changes to the prompt, tool handler and workflow.
 
@@ -40,7 +40,9 @@ vectory trace-learn email-approvals.jsonl --tool send_email
 
 In the local Streamlit interface, upload the file under **Dataset**, open **Error Analysis → Trace Analysis**, and enter `send_email`. The [walkthrough and Python example](https://github.com/tacticaledge/vectory/blob/v1.16.1/docs/trace_analytics.md#learn-from-another-approval-gated-tool) show how to collect completed traces with `TraceLearningWindow`, replay simulated cases, and compare later observations with `--follow-up`. Choose a single tool that needs fresh approval for each call. A reviewer decides which changes to release.
 
-For refunds, run `vectory trace-learn discovery.jsonl` on trusted application logs to draft a rule for recurring approval failures. Test a proposed change on fresh, matched scenarios with `--baseline previous.jsonl --candidate proposed.jsonl`. The [refund walkthrough](https://github.com/tacticaledge/vectory/blob/v1.16.1/docs/trace_analytics.md#learn-from-refund-approval-failures) explains how to collect evidence and interpret unresolved cases. Drafts require human review. The command never changes a policy or executes a refund.
+### Refund approvals
+
+Run `vectory trace-learn discovery.jsonl` on trusted application logs to draft a rule for recurring approval failures. Test a proposed change on fresh, matched scenarios with `--baseline previous.jsonl --candidate proposed.jsonl`. The [refund walkthrough](https://github.com/tacticaledge/vectory/blob/v1.16.1/docs/trace_analytics.md#learn-from-refund-approval-failures) explains how to collect evidence and interpret unresolved cases. Drafts require human review. The command never changes a policy or executes a refund.
 
 ## Review the evidence a judge receives
 
