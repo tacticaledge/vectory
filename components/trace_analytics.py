@@ -246,10 +246,16 @@ def question_filter(question: str) -> str:
     # explicit approval wording when looking for the user's decision.
     if re.search(
         r"\b(?:approvals? (?:(?:(?:was|were) )?(?:denied|declined)|denials?)"
-        r"|(?:denied|denies|deny|decline[ds]?) approvals?)\b",
+        r"|(?:denied|denies|deny|decline[ds]?|denials? of) approvals?)\b",
         timing,
     ):
         found.add("approval_withdrawn")
+    # "Tool calls" names the events being inspected. A tool or its result
+    # could itself be the subject of "denied". Don't guess in that case.
+    if "approval_withdrawn" in found and re.search(
+        r"\b(?:tools?(?! calls?\b)|results?|responses?|status(?:es)?)\b", timing
+    ):
+        raise ValueError("Ask separately about user approval decisions or tool errors")
     if len(found) != 1:
         raise ValueError("Ask about one of early calls, changed scope, errors, retries, unknowns, approval denials or revocations")
     return found.pop()

@@ -115,6 +115,38 @@ def test_negative_decision_labels_keep_legacy_filter_and_tool_errors_separate():
         question_filter("Which approval denials had errors?")
 
 
+@pytest.mark.parametrize("query", [
+    "Which traces show denial of approval and tool errors?",
+    "Which tools denied approval?",
+    "Which tool result denied prior approval?",
+    "Which approvals were declined by the tool?",
+    "Which tools revoked approval?",
+])
+def test_ambiguous_tool_decisions_do_not_select_user_refusals(query):
+    from components.trace_analytics import question_filter
+
+    with pytest.raises(ValueError):
+        question_filter(query)
+
+
+def test_cli_separates_tool_errors_from_denial_of_approval(tmp_path, capsys):
+    error = message("execution", "pass")
+    error["events"][-1]["status"] = "denied"
+    rows = [message("refusal", "denied"), error]
+    path = tmp_path / "decisions.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    for query, expected in [
+        ("Which traces show denial of approval?", "refusal"),
+        ("Which calls followed denials of prior approval?", "refusal"),
+        ("Which tool calls followed denied approval?", "refusal"),
+        ("Which tools returned errors?", "execution"),
+    ]:
+        assert main(["trace-check", str(path), "--tool", "send_email", "--question", query]) == 1
+        report = json.loads(capsys.readouterr().out)
+        assert [r["trace_id"] for r in report["results"]] == [expected]
+        assert report["counts"]["tool_error"] == 1 and not report["gate_passed"]
+
+
 def test_streamlit_refund_card_shows_the_downloaded_rule_and_the_decision_filter():
     from streamlit.testing.v1 import AppTest
 
