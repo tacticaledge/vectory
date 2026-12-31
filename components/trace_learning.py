@@ -105,17 +105,22 @@ _GUIDANCE = {
     ),
     "approval_consumed": (
         "Check what happened to the previous request before asking to repeat it.",
-        "Consume approval once, atomically with dispatch. Reconcile retries by request ID.",
-        "Check the previous result before retrying. Get a separate approval for any new call.",
+        "Consume approval once, atomically with dispatch. Require fresh matching approval for every retry.",
+        "Look up the previous result by request ID without dispatching again. If another attempt is needed, get fresh approval first.",
     ),
 }
 
 
 def validate_tool(tool: str) -> str:
     try:
-        return _TOOL.validate_python(tool, strict=True)
+        name = _TOOL.validate_python(tool, strict=True)
     except ValidationError:
-        raise ValueError("Select an exact, nonblank tool name of up to 300 characters") from None
+        name = ""
+    # Python also treats U+001C through U+001F as whitespace, just as
+    # analyze_trace does when checking that a name is nonblank.
+    if not name.strip():
+        raise ValueError("Select an exact, nonblank tool name of up to 300 characters")
+    return name
 
 
 def _key(trace: dict) -> str:

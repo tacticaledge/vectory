@@ -71,7 +71,7 @@ def test_cli_tool_scopes_every_stage_and_preserves_held_out_controls(tmp_path, c
     assert json.loads(capsys.readouterr().out)["comparisons"][0]["unresolved"] == 1
 
 
-@pytest.mark.parametrize("tool", ["", None, " ", "\t\n", 3, False, "x" * 301])
+@pytest.mark.parametrize("tool", ["", None, " ", "\t\n", "\x1c", 3, False, "x" * 301])
 def test_tool_name_is_a_bounded_identifier(tool):
     with pytest.raises(ValueError):
         learn_from_traces(discovery(), tool=tool)
@@ -96,6 +96,9 @@ def test_guidance_matches_the_selected_tool_and_excludes_unreliable_evidence(sta
     assert draft["tool"] == tool and draft["reason"] == reason and draft["status"] == "draft"
     assert draft["schema"] == "vectory.tool-rule.v1" and draft["supporting_traces"] == 2
     assert set(draft["suggestions"]) == {"prompt", "tool", "workflow"}
+    if reason == "approval_consumed":
+        assert "fresh matching approval for every retry" in draft["suggestions"]["tool"]
+        assert "without dispatching again" in draft["suggestions"]["workflow"]
     assert "private-" not in json.dumps(report)
     assert learn_from_traces(rows, tool=tool)["drafts"] == [draft]
     assert learn_from_traces(rows)["drafts"] == []
@@ -257,6 +260,10 @@ def test_streamlit_discovers_the_bundled_email_failures_and_switches_back(tool):
         next(field for field in app.text_input if field.label == "Tool requiring approval").set_value(tool).run()
         assert not app.exception
 
+    select("x" * 301)
+    assert any("up to 300 characters" in line.value for line in app.info)
+    assert not any(metric.label in ("Pass", "Fail", "Unknown", "Not Applicable") for metric in app.metric)
+    assert not any(d.label == "Download draft rule" for d in app.get("download_button"))
     if tool != tool.strip():
         select(tool.strip())
         assert any("0 eligible traces" in line.value for line in app.caption)

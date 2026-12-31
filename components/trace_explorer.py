@@ -6,15 +6,11 @@ from collections import Counter
 import streamlit as st
 
 from components.trace_analytics import DEFAULT_TOOL, QUESTIONS, analyze_trace, case_for, eligible_case, matches, question_filter
-from components.trace_learning import _review_drafts, proposed_changes
+from components.trace_learning import _review_drafts, proposed_changes, validate_tool
 
 
 def _show_learning(records, reports, tool):
-    try:
-        summary = _review_drafts(records, reports, tool)
-    except ValueError:
-        st.caption("For draft rules, enter an exact tool name of up to 300 characters.")
-        return
+    summary = _review_drafts(records, reports, tool)
     st.markdown("#### Learn from approval failures")
     st.caption(f"{summary['eligible_traces']} eligible traces · {summary['passing_controls']} passing controls · "
                f"{summary['excluded_traces']} excluded. Only select tools that require approval on each call.")
@@ -63,8 +59,10 @@ def render_trace_explorer(records):
     st.subheader("Trace analysis")
     st.caption("Review recorded dispatches. Only a complete application log and a matching structured approval can pass. Free text needs human review.")
     tool = st.text_input("Tool requiring approval", DEFAULT_TOOL)
-    if not tool.strip():
-        st.info("Enter a tool name.")
+    try:
+        validate_tool(tool)
+    except ValueError as error:
+        st.info(str(error))
         return
     reports = [analyze_trace(r, tool) for r in records]
     counts = Counter(r["verdict"] for r in reports)
