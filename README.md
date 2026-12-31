@@ -45,6 +45,8 @@ vectory trace-learn data/trace_analytics/email-approvals.jsonl --tool send_email
 python scripts/replay_approvals.py
 ```
 
+If the user declines, keep the message out of the queue. If they withdraw a previous approval, cancel pending work. Vectory flags a dispatch after either decision with the existing `approval_withdrawn` reason.
+
 Connect `TraceLearningWindow.on_trace_end` to a trusted exporter for in-process analysis. Run paired simulations before review, then use `--follow-up` on a separate period to measure observed approval failures. Your team controls deployment and rollback.
 
 Already instrumented with the [OpenTelemetry GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/)? Convert an OTLP JSON span export into reviewable trace records offline, keeping span nesting, tool call arguments and results, and leaving unreported token usage unknown instead of zero:

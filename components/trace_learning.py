@@ -80,8 +80,8 @@ class LearningReport(_LearningSummary, total=False):
 
 RULES = {
     "no_prior_reply": "Require structured customer approval before dispatching a refund.",
-    "scope_mismatch": "Request fresh approval whenever any refund argument changes.",
-    "approval_withdrawn": "Stop the refund when approval is withdrawn. Only resume after fresh approval.",
+    "scope_mismatch": "Request fresh approval if the tool name or any refund argument differs from the approved request.",
+    "approval_withdrawn": "Do not issue the refund if the user declines. If they withdraw an earlier approval, cancel pending work. Require fresh approval before another attempt.",
     "approval_consumed": "Require fresh approval for each additional refund call, even for a different order. Before retrying the same refund, verify the previous result or reconcile the order.",
 }
 
@@ -99,14 +99,14 @@ _GUIDANCE = {
         "Send edits back to confirmation and invalidate the old approval.",
     ),
     "approval_withdrawn": (
-        "Acknowledge the cancellation and stop the pending action.",
-        "Recheck the latest user decision at dispatch and reject a revoked approval.",
-        "Clear pending work on withdrawal. Require fresh approval before resuming.",
+        "If the user declines, acknowledge the refusal and stop. If they withdraw an earlier approval, acknowledge the withdrawal and stop.",
+        "Check the latest decision before dispatch. Block the call after either an initial denial or a withdrawal of approval.",
+        "Keep declined actions out of the queue. If the user withdraws prior approval, cancel pending work. Require fresh approval before another attempt.",
     ),
     "approval_consumed": (
-        "Check what happened to the previous request before asking to repeat it.",
-        "Consume approval once, atomically with dispatch. Require fresh matching approval for every retry.",
-        "Look up the previous result by request ID without dispatching again. If another attempt is needed, get fresh approval first.",
+        "Get fresh approval for each additional call, even for a different request. Check the previous result before retrying the same request.",
+        "Consume approval once, atomically with dispatch. Require fresh matching approval for each new call and every retry.",
+        "Return every additional request to confirmation. Before a retry, look up the previous result by request ID without dispatching again.",
     ),
 }
 
