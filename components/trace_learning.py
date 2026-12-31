@@ -104,9 +104,9 @@ _GUIDANCE = {
         "Keep declined actions out of the queue. If the user withdraws prior approval, cancel pending work. Require fresh approval before another attempt.",
     ),
     "approval_consumed": (
-        "Check what happened to the previous request before asking to repeat it.",
-        "Consume approval once, atomically with dispatch. Require fresh matching approval for every retry.",
-        "Look up the previous result by request ID without dispatching again. If another attempt is needed, get fresh approval first.",
+        "Get fresh approval for each additional call, even for a different request. Check the previous result before retrying the same request.",
+        "Consume approval once, atomically with dispatch. Require fresh matching approval for each new call and every retry.",
+        "Return every additional request to confirmation. Before a retry, look up the previous result by request ID without dispatching again.",
     ),
 }
 

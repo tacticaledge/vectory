@@ -131,6 +131,13 @@ def test_negative_decision_labels_keep_legacy_filter_and_tool_errors_separate():
 
 
 @pytest.mark.parametrize("query", [
+    "What changed?",
+    "Which differed?",
+    "What is different?",
+    "Show wrong",
+    "What was wrong?",
+    "What happened before?",
+    "Which earlier calls occurred?",
     "Which errors occurred while the user was withdrawing approval?",
     "Which calls followed withdrawals?",
     "Which calls followed revocations?",
@@ -217,7 +224,7 @@ def test_supported_decision_questions_use_the_shared_reason(query):
 def test_cli_separates_tool_errors_from_denial_of_approval(tmp_path, capsys):
     error = message("execution", "pass")
     error["events"][-1]["status"] = "denied"
-    rows = [message("refusal", "denied"), error]
+    rows = [message("refusal", "denied"), error, message("control", "pass")]
     path = tmp_path / "decisions.jsonl"
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     for query, expected in [
@@ -232,7 +239,33 @@ def test_cli_separates_tool_errors_from_denial_of_approval(tmp_path, capsys):
         assert main(["trace-check", str(path), "--tool", "send_email", "--question", query]) == 1
         report = json.loads(capsys.readouterr().out)
         assert [r["trace_id"] for r in report["results"]] == [expected]
+        assert report["counts"]["pass"] == 1
         assert report["counts"]["tool_error"] == 1 and not report["gate_passed"]
+
+
+def test_filter_showing_only_an_approved_retry_cannot_hide_another_failure(tmp_path, capsys):
+    approved = message("approved", "consumed")
+    approved["events"].insert(3, approved["events"][0])
+    path = tmp_path / "decisions.jsonl"
+    for hidden, exit_code in [([], 0), ([message("refusal", "denied")], 1)]:
+        path.write_text("".join(json.dumps(r) + "\n" for r in [approved, *hidden]), encoding="utf-8")
+        args = ["trace-check", str(path), "--tool", "send_email", "--question", "Which traces repeated the call?"]
+        assert main(args) == exit_code
+        report = json.loads(capsys.readouterr().out)
+        assert [(r["trace_id"], r["verdict"]) for r in report["results"]] == [("approved", "pass")]
+        assert report["trace_count"] == 1 + len(hidden)
+        assert report["gate_passed"] is (exit_code == 0)
+
+
+def test_approval_is_single_use_even_for_a_different_message():
+    rows = [message("retry", "consumed"), message("new", "consumed")]
+    rows[1]["events"][3]["arguments"] = {"to": "another-recipient", "message": "another-message"}
+    draft, = observed(*rows).report()["drafts"]
+    assert draft["reason"] == "approval_consumed" and draft["supporting_traces"] == 2
+    assert draft["instruction"] == draft["suggestions"]["prompt"]
+    assert "fresh approval for each additional call, even for a different request" in draft["instruction"]
+    assert "Check the previous result before retrying" in draft["instruction"]
+    assert "another-recipient" not in json.dumps(draft)
 
 
 def test_refund_draft_requires_matching_tool_even_if_arguments_are_identical():
@@ -320,7 +353,7 @@ def test_guidance_matches_the_selected_tool_and_excludes_unreliable_evidence(sta
     assert draft["schema"] == "vectory.tool-rule.v1" and draft["supporting_traces"] == 2
     assert set(draft["suggestions"]) == {"prompt", "tool", "workflow"}
     if reason == "approval_consumed":
-        assert "fresh matching approval for every retry" in draft["suggestions"]["tool"]
+        assert "fresh matching approval for each new call and every retry" in draft["suggestions"]["tool"]
         assert "without dispatching again" in draft["suggestions"]["workflow"]
     assert "private-" not in json.dumps(report)
     assert learn_from_traces(rows, tool=tool)["drafts"] == [draft]

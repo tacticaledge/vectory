@@ -20,7 +20,7 @@ From a checkout, run the following against the synthetic pair. Both commands int
 
 ```sh
 vectory trace-check data/trace_analytics/refunds.jsonl --save-cases refund-cases.jsonl --out report.json
-vectory trace-check data/trace_analytics/refunds.jsonl --question "Which refunds happened before approval?"
+vectory trace-check data/trace_analytics/refunds.jsonl --question "Which refunds happened before a reply?"
 ```
 
 Only passing traces with no explicit tool errors are eligible for saving, so the example saves A alone. To cover B, capture a corrected execution and approve its arguments first. Review the case list and keep it under version control. Record fresh executions using stable test identifiers for each case. The checks compare the ordered tool argument digests and call count and require a passing approval. They never replay transactions. Do not bless incorrect arguments by taking them from an unchecked failure.
@@ -31,7 +31,7 @@ vectory trace-check candidate.jsonl --require-cases refund-cases.jsonl --out can
 
 Run this command after each export in your scheduler or CI. Alert on any nonzero exit. Exit 1 covers failed or unknown checks, missing cases, mismatched arguments, explicit tool errors or no applicable passing calls. Invalid input or usage exits 2. The question filters report rows only. Counts cover all traces in the input, including those without a matching call. Supported topics include early calls, changed scope, errors, retries, unknowns, approval denials and revocations. Inspect the resolved filter in the report. This is a local vocabulary filter with no remote inference.
 
-Ask about one issue at a time. “Which traces show denial of approval?” selects user decisions, including withdrawals. “Which tools returned errors?” selects execution failures, including a tool result with status `denied`. The filter rejects “Which tools denied approval?” because the subject is ambiguous. Use “Which tool calls followed denied approval?” or “Which tool calls had approval denied?” to inspect dispatches after a negative decision. Use one complete question or a short phrase such as `early calls`, `changed scope`, `tool errors`, `retries`, `unknowns` or `approval withdrawals`. Include what was withdrawn. The filter rejects negation, extra conditions and unsupported wording. If a phrase is unsupported, select the issue directly in the local app.
+Ask about one issue at a time. The shortcut “before approval” means the call came before any user reply. For a call after the user said no, use `approval denials`. “Which traces show denial of approval?” selects user decisions, including withdrawals. “Which tools returned errors?” selects execution failures, including a tool result with status `denied`. The filter rejects “Which tools denied approval?” because the subject is ambiguous. Use “Which tool calls followed denied approval?” or “Which tool calls had approval denied?” to inspect dispatches after a negative decision. Use one complete question or a short phrase such as `early calls`, `changed scope`, `tool errors`, `retries`, `unknowns` or `approval withdrawals`. Include what was withdrawn. The filter rejects negation, extra conditions and unsupported wording. If a phrase is unsupported, select the issue directly in the local app.
 
 ## Import OpenTelemetry GenAI spans
 

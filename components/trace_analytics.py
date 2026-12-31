@@ -226,12 +226,10 @@ def case_for(record: dict, result: dict, tool: str) -> dict:
 # condition must never silently select rows for just that keyword.
 _ISSUE_PHRASES = {
     "no_prior_reply": (
-        r"early|before|premature|prior",
         r"(?:early|premature) (?:tool )?(?:calls?|actions?|refunds?)",
         r"(?:(?:tool calls?|calls?|actions?|refunds?) (?:(?:came|happened|ran|occurred) )?)?(?:before|prior to) (?:(?:a|the|user) )?(?:reply|approval|consent|authorization)",
     ),
     "scope_mismatch": (
-        r"different|differed|mismatch|changed|wrong",
         r"(?:changed|different|wrong) (?:scope|tool name|tools?|arguments?)",
         r"(?:scope|tool name|tools?|arguments?|tool name or arguments) (?:changed|mismatch)",
         r"(?:calls?|actions?|refunds?) differed from (?:the )?approval",
