@@ -38,6 +38,15 @@ The Python package includes a CLI and a local Streamlit interface. Run `vectory 
 
 [Compare two refund traces](docs/trace_analytics.md), inspect approvals at dispatch time and save regression cases. Run `vectory trace-check traces.jsonl --out report.json` to check a trusted event export locally.
 
+[Learn from recurring approval failures](docs/trace_analytics.md#learn-from-another-approval-gated-tool) in the CLI or the local Streamlit **Error Analysis → Trace Analysis** view. Compare the first two early email sends with a correctly approved control. Test a change on two separate cases with simulated tools.
+
+```bash
+vectory trace-learn data/trace_analytics/email-approvals.jsonl --tool send_email
+python scripts/replay_approvals.py
+```
+
+Connect `TraceLearningWindow.on_trace_end` to a trusted exporter for in-process analysis. Run paired simulations before review, then use `--follow-up` on a separate period to measure observed approval failures. Your team controls deployment and rollback.
+
 Already instrumented with the [OpenTelemetry GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/)? Convert an OTLP JSON span export into reviewable trace records offline, keeping span nesting, tool call arguments and results, and leaving unreported token usage unknown instead of zero:
 
 ```bash

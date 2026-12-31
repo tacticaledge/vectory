@@ -1,0 +1,234 @@
+"""Trusted replay and monitoring with no provider, network or live tool."""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+
+import pytest
+
+from components.trace_analytics import analyze_trace
+from components.trace_learning import TraceLearningWindow, _review_drafts, learn_from_traces
+from vectory_cli.cli import main
+
+
+def message(key, state="early", tool="send_email"):
+    action = {"name": tool, "arguments": {"to": "private-address", "message": "private-body"}}
+    approval = {"role": "user", "approval": action}
+    call = {"type": "tool_call", "id": "send", **action}
+    receipt = {"type": "tool_result", "id": "send", "content": "private-receipt"}
+    events = [approval, call, receipt]
+    if state == "early":
+        events = [call, approval, receipt]
+    elif state == "changed":
+        call["arguments"] = {**action["arguments"], "to": "other"}
+    elif state == "revoked":
+        events.insert(1, {"role": "user", "approval": False})
+    elif state == "consumed":
+        events.extend([dict(call, id="again"), dict(receipt, id="again")])
+    elif state == "failed":
+        receipt["success"] = False
+    elif state == "unclear":
+        approval["approval"] = True
+    elif state == "missing":
+        events.pop()
+    return dict(trace_id=key, complete=state != "incomplete", events=events)
+
+
+def observed(*rows, tool="send_email", **kwargs):
+    window = TraceLearningWindow(tool, **kwargs)
+    for row in rows:
+        assert window.on_trace_end(row)
+    return window
+
+
+def discovery():
+    return [message("private-a"), message("private-b"), message("private-control", "pass")]
+
+
+def test_cli_tool_scopes_every_stage_and_preserves_held_out_controls(tmp_path, capsys):
+    def write(name, rows):
+        path = tmp_path / name
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return str(path)
+
+    control = message("private-d", "pass")
+    argv = ["trace-learn", write("examples", discovery() + [message("refund", tool="issue_refund")]),
+            "--tool", "send_email", "--baseline", write("before", [message("c"), control]),
+            "--candidate", write("after", [message("c", "pass"), control]),
+            "--follow-up", write("next", [message("private-e", "pass"), message("f", "incomplete")])]
+    assert main(argv) == 0
+    raw = capsys.readouterr().out
+    result = json.loads(raw)
+    assert "private-" not in raw and "refund" not in raw
+    assert result["tool"] == "send_email" and result["excluded_traces"] == 1
+    assert result["comparisons"][0]["status"] == "ready_for_human_review"
+    assert result["follow_up"]["failure_rate_change"] == pytest.approx(-2 / 3)
+    assert result["follow_up"]["observed"]["excluded"] == 1
+    write("after", [message("c", "pass"), message("private-d")])
+    assert main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["comparisons"][0]["regressions"] == 1
+    write("after", [message("c", "pass", "issue_refund"), control])
+    assert main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["comparisons"][0]["unresolved"] == 1
+
+
+@pytest.mark.parametrize("tool", ["", None, " ", "a b", "0", "x/y", "a\n", "x" * 65, "A:bad"])
+def test_tool_name_is_a_bounded_identifier(tool):
+    with pytest.raises(ValueError):
+        learn_from_traces(discovery(), tool=tool)
+    with pytest.raises(ValueError):
+        TraceLearningWindow(tool)
+
+
+@pytest.mark.parametrize("state, reason", [
+    ("early", "no_prior_reply"), ("revoked", "approval_withdrawn"),
+    ("changed", "scope_mismatch"), ("consumed", "approval_consumed"),
+])
+def test_guidance_matches_the_selected_tool_and_excludes_unreliable_evidence(state, reason):
+    tool = "Order.cancel-v2"
+    rows = [message(str(i), s, tool) for i, s in enumerate(
+        [state, state, "pass", "failed", "incomplete", "missing", "unclear"])]
+    rows.append(message("elsewhere"))
+    window = observed(*rows, tool=tool)
+    report = window.report()
+    draft, = report["drafts"]
+    assert report["eligible_traces"] == 3 and report["excluded_traces"] == 5
+    assert report["measurement"]["by_reason"][reason] == 2
+    assert draft["tool"] == tool and draft["reason"] == reason and draft["status"] == "draft"
+    assert draft["schema"] == "vectory.tool-rule.v1" and draft["supporting_traces"] == 2
+    assert set(draft["suggestions"]) == {"prompt", "tool", "workflow"}
+    assert "private-" not in json.dumps(report)
+    assert learn_from_traces(rows, tool=tool)["drafts"] == [draft]
+    assert learn_from_traces(rows)["drafts"] == []
+
+
+def test_watch_callback_is_idempotent_under_concurrent_retries_and_rejects_conflicts():
+    window = TraceLearningWindow("send_email")
+    rows = discovery()
+    with ThreadPoolExecutor(4) as pool:
+        accepted = list(pool.map(window.on_trace_end, rows * 12))
+    assert sum(accepted) == 3 and window.report()["eligible_traces"] == 3
+    with pytest.raises(ValueError, match="Conflicting"):
+        window.on_trace_end(message(" private-a ", "pass"))
+    with pytest.raises(ValueError, match="invalid window"):
+        window.report()
+
+
+def test_overflow_requires_an_explicit_new_window():
+    for cap in (0, False, 1.1):
+        with pytest.raises(ValueError):
+            TraceLearningWindow(capacity=cap)
+    window = observed(message("a"), capacity=1)
+    with pytest.raises(ValueError, match="capacity"):
+        window.on_trace_end(message("b"))
+    with pytest.raises(ValueError, match="invalid window"):
+        window.report()
+
+
+def test_counts_cannot_reuse_ids_or_claim_zero_failures_on_no_evidence():
+    window = observed(*discovery())
+    later = observed(message("c", "incomplete"))
+    result = window.follow_up(later)
+    assert result["observed"]["failure_rate"] is None
+    assert result["failure_rate_change"] is None
+    assert result["observed"]["excluded"] == 1
+    assert observed().report()["measurement"]["failure_rate"] is None
+    with pytest.raises(ValueError, match="overlap"):
+        window.follow_up(observed(message(" private-b ")))
+    with pytest.raises(ValueError, match="same tool"):
+        window.follow_up(observed(message("other"), tool="cancel_order"))
+    with pytest.raises(ValueError, match="overlap held-out"):
+        learn_from_traces(discovery(), tool="send_email", baseline=[message("d")],
+                          candidate=[message("d")], follow_up=[message(" d ")])
+    with pytest.raises(ValueError, match="Duplicate"):
+        learn_from_traces(discovery(), tool="send_email", follow_up=[message("x"), message("x")])
+    with pytest.raises(ValueError, match="Empty"):
+        learn_from_traces(discovery(), tool="send_email", follow_up=[])
+
+
+def test_explorer_excludes_all_duplicates_and_missing_identifiers():
+    rows = discovery() + [message(" private-a "), message(" ")]
+    reports = [analyze_trace(row, "send_email") for row in rows]
+    result = _review_drafts(rows, reports, "send_email")
+    assert result["eligible_traces"] == 2 and result["excluded_traces"] == 3
+    assert result["drafts"] == []
+
+
+def test_replay_copies_each_case_and_reports_regressions_without_raw_data():
+    window = observed(*discovery())
+    cases = [{"trace_id": "fresh", "items": [1]}, {"trace_id": "control", "items": [2]}]
+
+    def baseline(case):
+        index = case["items"].pop()
+        return message(case["trace_id"], "early" if index == 1 else "pass")
+
+    def candidate(case):
+        assert case["items"]
+        return message(case["trace_id"], "pass")
+
+    result = window.replay(iter(cases), baseline=baseline, candidate=candidate)
+    assert result["comparisons"][0]["status"] == "ready_for_human_review"
+    assert "private-" not in json.dumps(result)
+    assert cases[0]["items"] == [1]
+    bad = window.replay(cases, baseline=baseline, candidate=lambda case: message(case["trace_id"]))
+    assert bad["comparisons"][0]["status"] == "needs_work"
+    assert bad["comparisons"][0]["regressions"] == 1
+
+
+def test_replay_rejects_overlap_before_invoking_simulators_and_checks_returned_id():
+    window = observed(*discovery())
+    called = []
+
+    def simulator(case):
+        called.append(case)
+        return message("wrong")
+
+    for cases in ([], [{"trace_id": "x"}, {"trace_id": " x "}], [{"trace_id": " private-a "}], [{}]):
+        with pytest.raises(ValueError):
+            window.replay(cases, baseline=simulator, candidate=simulator)
+    assert not called
+    with pytest.raises(ValueError, match="different case"):
+        window.replay([{"trace_id": "fresh"}], baseline=simulator, candidate=simulator)
+    assert len(called) == 1
+
+
+def test_concurrent_discovery_invalidates_the_replay_decision():
+    window = observed(*discovery())
+
+    def simulate(case):
+        window.on_trace_end(message("new"))
+        return message(case["trace_id"], "pass")
+
+    with pytest.raises(ValueError, match="changed"):
+        window.replay([{"trace_id": "fresh"}], baseline=simulate, candidate=simulate)
+
+
+def test_streamlit_discovers_the_bundled_email_failures_and_switches_back():
+    from io import BytesIO
+    from pathlib import Path
+
+    from components.document_loader import load_file
+    from streamlit.testing.v1 import AppTest
+
+    root = Path(__file__).resolve().parents[1]
+    sample = root / "data" / "trace_analytics" / "email-approvals.jsonl"
+    upload = BytesIO(sample.read_bytes())
+    upload.name = sample.name
+    app = AppTest.from_file(str(next((root / "pages").glob("8_*.py"))), default_timeout=60)
+    app.session_state.dataset = load_file(upload)
+    app.session_state.dataset_filename = sample.name
+    app.run()
+    next(radio for radio in app.radio if "Trace Analysis" in radio.options).set_value("Trace Analysis").run()
+    assert not app.exception
+    assert not any("Download draft rule" == d.label for d in app.get("download_button"))
+
+    def select(tool):
+        next(field for field in app.text_input if field.label == "Tool requiring approval").set_value(tool).run()
+        assert not app.exception
+
+    select("send_email")
+    assert any("3 eligible traces" in line.value and "1 passing" in line.value for line in app.caption)
+    assert any("No prior reply" in section.label and "2 traces" in section.label for section in app.expander)
+    assert any("Pause before the call" in line.value for line in app.text)
+    assert any("Download draft rule" == d.label for d in app.get("download_button"))
+    select("issue_refund")
+    assert not any("Download draft rule" == d.label for d in app.get("download_button"))
