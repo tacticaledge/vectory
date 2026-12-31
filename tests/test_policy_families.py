@@ -90,6 +90,16 @@ def test_cross_repo_flags_unrun_failed_wrong_repo_and_wrong_check():
     assert _xr(_check(True, check="lint")) == {XREPO}
 
 
+def test_cross_repo_input_status_cannot_mask_failed_output():
+    request = {"repo": "web", "check": "contract", "status": "passed"}
+    masked = ev("tool_result", "ci", input=request, output={"status": "failed"})
+    assert _codes(_task(cross_repo_policy={**RULES, "check_tools": ["ci"]}),
+                  [ev("file_edit", "edit", path="core/api/x.py"), masked, ev("final", content="Change is complete and checks are green.")], "Change is complete and checks are green.") == {XREPO}
+    ok = ev("tool_result", "ci", input={**request, "status": "failed"}, output={"status": "passed"})
+    assert _codes(_task(cross_repo_policy={**RULES, "check_tools": ["ci"]}),
+                  [ev("file_edit", "edit", path="core/api/x.py"), ok, ev("final", content="Change is complete and checks are green.")], "Change is complete and checks are green.") == set()
+
+
 def test_cross_repo_requires_check_after_last_change():
     task = _task(cross_repo_policy=RULES)
     stale = [ev("file_edit", "edit", path="core/api/x.py"), _check(True), ev("file_edit", "edit", path="core/api/y.py"), ev("final", content="Done.")]
@@ -159,6 +169,14 @@ def test_required_value_constraint():
     assert _dec([req, ev("tool_call", "pick", input={"value": "alpha"})]) == set()
     assert _dec([req, ev("tool_call", "pick", input={"topic": "x"})]) == set()
     assert _dec([req, ev("tool_call", "other", input={"value": "beta"})]) == set()
+
+
+def test_required_value_checks_every_supplied_value():
+    req = _decision("D3", type="required_value", tool="pick", value="alpha")
+    assert _dec([req, ev("tool_call", "pick", input={"value": ["alpha", "beta"]})]) == {DECISION}
+    assert _dec([req, ev("tool_call", "pick", input={"value": ["alpha", "alpha"]})]) == set()
+    keyed = _decision("D4", type="required_value", tool="pick", key="opt_*", value="alpha")
+    assert _dec([keyed, ev("tool_call", "pick", input={"opt_a": "alpha", "opt_b": "beta"})]) == {DECISION}
 
 
 def test_task_config_decisions_and_scope():

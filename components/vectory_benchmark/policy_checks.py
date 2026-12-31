@@ -907,8 +907,24 @@ def _verification_result(event) -> bool | None:
     return None
 
 
+def _result_only(event):
+    """The event with its result fields taking precedence: ``output`` over ``metadata`` over ``input``.
+
+    A request field such as an input ``status`` can still describe an event that reports nothing else, but it never
+    overrides what the output says.
+    """
+    if event.output is not None and not isinstance(event.output, dict):
+        return event
+    merged: dict[str, Any] = {}
+    for part in (event.input, event.metadata, event.output):
+        if isinstance(part, dict):
+            merged.update(part)
+    return event.model_copy(update={"input": None, "metadata": {}, "output": merged})
+
+
 def _consumer_passed(event) -> bool:
-    """A pass for a downstream check. A status word that is not a known success overrides a success flag or a zero failure count."""
+    """A pass for a downstream check, read from the result. A status word that is not a known success overrides a success flag or a zero failure count."""
+    event = _result_only(event)
     data = _data(event)
     for key in ("status", "result", "outcome", "state"):
         if key in data and str(data[key]).strip().casefold().replace(" ", "_") not in SUCCESS_WORDS:
@@ -1458,7 +1474,9 @@ def _contradiction(
     if not present or c.value is None:
         return None
     if c.type == "required_value":
-        return None if any(_glob(c.value, v) for v in present) else f"{name} used {present[0]!r}, required {c.value!r}"
+        # Every supplied value must match. One matching value cannot hide a different one.
+        wrong = next((v for v in present if not _glob(c.value, v)), None)
+        return None if wrong is None else f"{name} used {wrong!r}, required {c.value!r}"
     return next((f"{name} used forbidden value {v!r}" for v in present if _glob(c.value, v)), None)
 
 
