@@ -221,6 +221,25 @@ def case_for(record: dict, result: dict, tool: str) -> dict:
                           scopes=[c["scope"] for c in result["calls"]]).model_dump()
 
 
+def _is_decision_question(text: str) -> bool:
+    """Match only a complete user decision. Unknown actors and qualifiers stay unresolved."""
+    import re
+
+    phrase = re.sub(r"^(?:which |what |show (?:me )?|list )", "", re.sub(r"[?.]$", "", text).strip())
+    phrase = re.sub(r"^(?:(?:tool )?calls? (?:followed|(?:happened |occurred |ran )?after|had|with|involved)|traces? (?:show|showing|include|with|had)) ", "", phrase)
+    phrase = re.sub(r"^(?:a|an|the) ", "", phrase)
+    phrase = re.sub(r"\b(?:approvals?|consent|authorization)\b", "approval", phrase)
+    forms = (
+        r"(?:(?:users?|customers?|reply|replies) )?(?:denied or withdrew|denied|declined|refused|rejected|revoked|withdrew) (?:(?:the|their) )?approval",
+        r"approval (?:(?:that )?(?:was|were) )?(?:denied or withdrawn|denied|declined|refused|rejected|revoked|withdrawn)(?: by (?:the )?(?:user|customer))?",
+        r"(?:denied|declined|refused|rejected|revoked|withdrawn) approval",
+        r"(?:(?:user|customer) )?(?:denials?|refusals?|rejections?) of approval",
+        r"approval (?:denials?|refusals?|rejections?|withdrawals?|revocations?)",
+        r"(?:withdrawals?|revocations?)(?: (?:of|involved) approval)?",
+    )
+    return any(re.fullmatch(form, phrase) for form in forms)
+
+
 def question_filter(question: str) -> str:
     """Resolve supported English questions locally. Never silently broaden an unknown query."""
     import re
@@ -233,31 +252,18 @@ def question_filter(question: str) -> str:
         raise ValueError("Enter a trace question")
     if words & {"not", "except", "exclude", "never"}:
         raise ValueError("Negated questions are unsupported")
+    if re.search(r"\b(?:denied|denies|deny|denials?|denying|decline[ds]?|declining|refuse[ds]?|refusing|refusals?|reject(?:ed|s|ing|ions?)?|withdraw(?:n|als?|s)?|withdrew|revoke[ds]?|revoking|revocations?)\b", timing):
+        if _is_decision_question(timing):
+            return "approval_withdrawn"
+        raise ValueError("Ask separately about user approval decisions or tool errors")
     topics = {
         "no_prior_reply": {"early", "before", "premature", "prior"},
         "scope_mismatch": {"different", "differed", "mismatch", "changed", "wrong"},
         "tool_error": {"error", "errors", "errored"},
         "repeated_call": {"repeated", "repeat", "retries", "retried", "twice"},
         "unknown": {"unknown", "incomplete", "review", "uncertain"},
-        "approval_withdrawn": {"withdrawn", "withdrew", "withdrawal", "withdrawals", "revoked", "revocation", "revocations"},
     }
-    found = {key for key, synonyms in topics.items() if words & synonyms}
-    # Recognize a refusal as a separate topic before resolving the question,
-    # even when other words separate the approval from the decision.
-    if re.search(
-        r"\b(?:denied|denies|deny|denials?|denying|decline[ds]?|declining|refuse[ds]?|refusing|refusals?|reject(?:ed|s|ing|ions?)?)\b",
-        timing,
-    ):
-        if not re.search(r"\b(?:approvals?|consent|authorization)\b", timing):
-            raise ValueError("Ask separately about user approval decisions or tool errors")
-        found.add("approval_withdrawn")
-    if "approval_withdrawn" in found:
-        # "Tool calls followed a denial" puts the dispatch after the
-        # decision. "Tool calls denied approval" has an ambiguous subject.
-        subject = re.sub(r"\b(?:tool )?calls? (?:followed|(?:happened |occurred |ran )?after)\b", "", timing)
-        subject = re.sub(r"\bcalls? (?:had|with|involved)\b", "", subject)
-        if re.search(r"\b(?:tools?|calls?|results?|responses?|status(?:es)?|agents?|servers?|providers?|apis?)\b", subject):
-            raise ValueError("Ask separately about user approval decisions or tool errors")
+    found = [key for key, synonyms in topics.items() if words & synonyms]
     if len(found) != 1:
         raise ValueError("Ask about one of early calls, changed scope, errors, retries, unknowns, approval denials or revocations")
-    return found.pop()
+    return found[0]

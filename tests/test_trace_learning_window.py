@@ -136,6 +136,19 @@ def test_negative_decision_labels_keep_legacy_filter_and_tool_errors_separate():
     "Which tool result denied prior approval?",
     "Which approvals were declined by the tool?",
     "Which tools revoked approval?",
+    "Which traces show no denial of approval?",
+    "Which calls happened without denial of approval?",
+    "Which approvals were denied by the assistant?",
+    "Which approvals were denied by a service?",
+    "Which calls followed approval denied by an automated reviewer?",
+    "Which tools refused approval?",
+    "Which calls followed a denial and a retry?",
+    "Which calls happened after the user didn't deny approval?",
+    "Approval was never revoked",
+    "Which users did not withdraw approval?",
+    "Show calls with no approval denial",
+    "Which trace excluded an approval denial?",
+    "Was the old shipment rejected before user approval?",
     "Which tool calls denied approval?",
     "Which tool calls were denied approval?",
     "Which early calls followed approval that was denied?",
@@ -148,6 +161,22 @@ def test_ambiguous_tool_decisions_do_not_select_user_refusals(query):
 
     with pytest.raises(ValueError):
         question_filter(query)
+
+
+@pytest.mark.parametrize("query", [
+    "Which tool calls had approval denied?",
+    "Which tool calls followed a denied prior approval?",
+    "Which approvals were declined by the user?",
+    "Which replies withdrew approval?",
+    "Approval denied or withdrawn",
+    "Which traces show approval denial?",
+    "Which calls followed a customer refusal of approval?",
+    "Which calls happened after the user withdrew approval?",
+])
+def test_supported_decision_questions_use_the_shared_reason(query):
+    from components.trace_analytics import question_filter
+
+    assert question_filter(query) == "approval_withdrawn"
 
 
 def test_cli_separates_tool_errors_from_denial_of_approval(tmp_path, capsys):

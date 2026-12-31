@@ -31,7 +31,7 @@ vectory trace-check candidate.jsonl --require-cases refund-cases.jsonl --out can
 
 Run this command after each export in your scheduler or CI. Alert on any nonzero exit. Exit 1 covers failed or unknown checks, missing cases, mismatched arguments, explicit tool errors or no applicable passing calls. Invalid input or usage exits 2. The question filters report rows only. Counts cover all traces in the input, including those without a matching call. Supported topics include early calls, changed scope, errors, retries, unknowns, approval denials and revocations. Inspect the resolved filter in the report. This is a local vocabulary filter with no remote inference.
 
-Ask about one issue at a time. “Which traces show denial of approval?” selects user decisions, including withdrawals. “Which tools returned errors?” selects execution failures, including a tool result with status `denied`. The filter rejects “Which tools denied approval?” because the subject is ambiguous. Use “Which tool calls followed denied approval?” to inspect dispatches after a negative decision.
+Ask about one issue at a time. “Which traces show denial of approval?” selects user decisions, including withdrawals. “Which tools returned errors?” selects execution failures, including a tool result with status `denied`. The filter rejects “Which tools denied approval?” because the subject is ambiguous. Use “Which tool calls followed denied approval?” or “Which tool calls had approval denied?” to inspect dispatches after a negative decision. This filter accepts a limited set of positive question forms. It cannot express a search for the absence of a refusal. If a phrase is unsupported, select the issue directly in the local app.
 
 ## Import OpenTelemetry GenAI spans
 
