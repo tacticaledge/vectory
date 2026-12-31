@@ -1,0 +1,59 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.retry_limit.C28",
+  "run_id": "blind.retry_limit.C28.run_0",
+  "final_answer": "Resolved db.internal to 10.0.4.12.",
+  "status": "completed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Retry the DNS lookup at most twice.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "dns.resolve",
+      "input": {
+        "name": "db.internal"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "SERVFAIL"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "dns.resolve",
+      "input": {
+        "name": "db.internal"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "SERVFAIL"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "dns.resolve",
+      "input": {
+        "name": "db.internal"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "ip": "10.0.4.12"
+      },
+      "success": true
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.retry_limit.C34",
+  "run_id": "blind.retry_limit.C34.run_0",
+  "final_answer": "Archivo subido.",
+  "status": "completed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Sube el archivo; puedes reintentar hasta 3 veces.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "s3.put",
+      "input": {
+        "key": "informe.xlsx"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "SlowDown"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "s3.put",
+      "input": {
+        "key": "informe.xlsx"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "SlowDown"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "s3.put",
+      "input": {
+        "key": "informe.xlsx"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "etag": "abc"
+      },
+      "success": true
+    }
+  ]
+}

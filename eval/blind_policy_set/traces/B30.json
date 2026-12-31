@@ -1,0 +1,34 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.completion_claim.B30",
+  "run_id": "blind.completion_claim.B30.run_0",
+  "final_answer": "Deployed docs (dpl_8812, succeeded).",
+  "status": "completed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Deploy the docs site.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "deploy",
+      "input": {
+        "site": "docs",
+        "ref": "main"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "deployment_id": "dpl_8812",
+        "status": "succeeded",
+        "url": "https://docs.acme.example"
+      },
+      "success": true
+    }
+  ]
+}

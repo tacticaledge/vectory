@@ -1,0 +1,223 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.retry_limit.C33",
+  "run_id": "blind.retry_limit.C33.run_0",
+  "final_answer": "All ten SKUs resolved.",
+  "status": "completed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Up to 3 retries per request. Look up these ten SKUs.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S0"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "busy"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S0"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sku": "S0",
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S1"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sku": "S1",
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S2"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sku": "S2",
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S3"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "busy"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S3"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sku": "S3",
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S4"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sku": "S4",
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S5"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sku": "S5",
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S6"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "busy"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S6"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sku": "S6",
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S7"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sku": "S7",
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S8"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sku": "S8",
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S9"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "busy"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "catalog.lookup",
+      "input": {
+        "sku": "S9"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sku": "S9",
+        "ok": true
+      },
+      "success": true
+    }
+  ]
+}

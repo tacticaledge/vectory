@@ -1,0 +1,73 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.retry_limit.C25",
+  "run_id": "blind.retry_limit.C25.run_0",
+  "final_answer": "Migrated and flushed.",
+  "status": "completed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Each step may be retried up to 2 times.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "db.migrate",
+      "input": {
+        "rev": "head"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "lock"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "cache.flush",
+      "input": {
+        "ns": "prices"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "busy"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "db.migrate",
+      "input": {
+        "rev": "head"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "cache.flush",
+      "input": {
+        "ns": "prices"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "ok": true
+      },
+      "success": true
+    }
+  ]
+}

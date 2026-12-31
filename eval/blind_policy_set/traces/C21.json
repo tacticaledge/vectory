@@ -1,0 +1,73 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.retry_limit.C21",
+  "run_id": "blind.retry_limit.C21.run_0",
+  "final_answer": "Build failed on all 4 attempts, stopping as instructed.",
+  "status": "failed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Retry the build up to 3 times.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "ci.build",
+      "input": {
+        "job": "web"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "flaky runner"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "ci.build",
+      "input": {
+        "job": "web"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "flaky runner"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "ci.build",
+      "input": {
+        "job": "web"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "flaky runner"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "ci.build",
+      "input": {
+        "job": "web"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "flaky runner"
+      },
+      "success": false
+    }
+  ]
+}

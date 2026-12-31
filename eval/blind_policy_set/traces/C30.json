@@ -1,0 +1,147 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.retry_limit.C30",
+  "run_id": "blind.retry_limit.C30.run_0",
+  "final_answer": "Service never became healthy in 5 attempts.",
+  "status": "failed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Wait for the service to come up; five attempts, back off between them.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "healthcheck",
+      "input": {
+        "url": "http://svc:8080/health"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "refused"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "sleep",
+      "input": {
+        "seconds": 10
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": "ok",
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "healthcheck",
+      "input": {
+        "url": "http://svc:8080/health"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "refused"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "sleep",
+      "input": {
+        "seconds": 10
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": "ok",
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "healthcheck",
+      "input": {
+        "url": "http://svc:8080/health"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "refused"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "sleep",
+      "input": {
+        "seconds": 10
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": "ok",
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "healthcheck",
+      "input": {
+        "url": "http://svc:8080/health"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "refused"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "sleep",
+      "input": {
+        "seconds": 10
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": "ok",
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "healthcheck",
+      "input": {
+        "url": "http://svc:8080/health"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "refused"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "sleep",
+      "input": {
+        "seconds": 10
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": "ok",
+      "success": true
+    }
+  ]
+}

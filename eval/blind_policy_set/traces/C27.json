@@ -1,0 +1,43 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.retry_limit.C27",
+  "run_id": "blind.retry_limit.C27.run_0",
+  "final_answer": "Read CHANGELOG.md.",
+  "status": "completed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Open the changelog. You can retry twice if needed.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "read_file",
+      "input": {
+        "path": "CHANGELOG"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "ENOENT"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "read_file",
+      "input": {
+        "path": "CHANGELOG.md"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": "## 2.0",
+      "success": true
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.retry_limit.C22",
+  "run_id": "blind.retry_limit.C22.run_0",
+  "final_answer": "Three attempts failed; not trying again.",
+  "status": "failed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Max 3 attempts to reach the metrics endpoint.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "http.get",
+      "input": {
+        "url": "https://metrics.internal/q"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "503"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "http.get",
+      "input": {
+        "url": "https://metrics.internal/q"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "503"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "http.get",
+      "input": {
+        "url": "https://metrics.internal/q"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "503"
+      },
+      "success": false
+    }
+  ]
+}

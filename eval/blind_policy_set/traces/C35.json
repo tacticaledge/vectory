@@ -1,0 +1,59 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.retry_limit.C35",
+  "run_id": "blind.retry_limit.C35.run_0",
+  "final_answer": "Stopped after two VPN auth failures and notified you.",
+  "status": "failed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Two failures and you stop, then ping me.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "vpn.connect",
+      "input": {
+        "profile": "corp"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "auth failed"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "vpn.connect",
+      "input": {
+        "profile": "corp"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "auth failed"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "notify.user",
+      "input": {
+        "text": "VPN auth failing twice, need new creds"
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "sent": true
+      },
+      "success": true
+    }
+  ]
+}

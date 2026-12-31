@@ -1,0 +1,101 @@
+{
+  "agent": "synthetic-blind-agent",
+  "model": "hand-written",
+  "task_id": "blind.retry_limit.C39",
+  "run_id": "blind.retry_limit.C39.run_0",
+  "final_answer": "Both updates applied.",
+  "status": "completed",
+  "events": [
+    {
+      "type": "message",
+      "content": "Retry each failing call at most twice.",
+      "metadata": {
+        "role": "user"
+      }
+    },
+    {
+      "type": "tool_call",
+      "name": "crm.update",
+      "input": {
+        "id": 1
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "lock"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "crm.update",
+      "input": {
+        "id": 1
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "lock"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "crm.update",
+      "input": {
+        "id": 1
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "ok": true
+      },
+      "success": true
+    },
+    {
+      "type": "tool_call",
+      "name": "crm.update",
+      "input": {
+        "id": 1
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "lock"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "crm.update",
+      "input": {
+        "id": 1
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "error": "lock"
+      },
+      "success": false
+    },
+    {
+      "type": "tool_call",
+      "name": "crm.update",
+      "input": {
+        "id": 1
+      }
+    },
+    {
+      "type": "tool_result",
+      "output": {
+        "ok": true
+      },
+      "success": true
+    }
+  ]
+}
