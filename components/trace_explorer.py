@@ -6,6 +6,32 @@ from collections import Counter
 import streamlit as st
 
 from components.trace_analytics import DEFAULT_TOOL, QUESTIONS, analyze_trace, case_for, eligible_case, matches, question_filter
+from components.trace_learning import _review_drafts, proposed_changes, validate_tool
+
+
+def _show_learning(records, reports, tool):
+    summary = _review_drafts(records, reports, tool)
+    st.markdown("#### Learn from approval failures")
+    st.caption(f"{summary['eligible_traces']} eligible traces · {summary['passing_controls']} passing controls · "
+               f"{summary['excluded_traces']} excluded. Only select tools that require approval on each call.")
+    if not summary["drafts"]:
+        st.caption("A draft needs two distinct traces with the same approval failure.")
+    for draft in summary["drafts"]:
+        reason = draft["reason"]
+        with st.expander(f"{_call_reason(reason).capitalize()} · {draft['supporting_traces']} traces"):
+            if tool == DEFAULT_TOOL:
+                st.write(draft["instruction"])
+            for kind, change in proposed_changes(reason).items():
+                st.text(f"{kind.capitalize()} — {change}")
+            st.caption("Test on separate cases with simulated tools. A reviewer decides whether to adopt a change.")
+            st.download_button("Download draft rule", json.dumps(draft, indent=2) + "\n",
+                               file_name=f"rule-{reason}.json", mime="application/json", key=f"rule-{tool}-{reason}")
+
+
+def _call_reason(reason):
+    if reason == "approval_consumed":
+        return "no fresh approval since previous call"
+    return reason.replace("_", " ")
 
 
 def _timeline(row, report):
@@ -15,7 +41,7 @@ def _timeline(row, report):
         return
     st.text(f"{row.get('trace_id')} · {report['verdict'].upper()}")
     if report["issues"]:
-        st.caption(", ".join(issue.replace("_", " ") for issue in report["issues"]))
+        st.caption(", ".join(_call_reason(issue) for issue in report["issues"]))
     calls = {call["at"]: call for call in report["calls"]}
     for i, event in enumerate(events, 1):
         if not isinstance(event, dict):
@@ -23,7 +49,7 @@ def _timeline(row, report):
             continue
         call = calls.get(i)
         if call:
-            st.text(f"#{i} · {call['verdict'].upper()} · {call['reason'].replace('_', ' ')}")
+            st.text(f"#{i} · {call['verdict'].upper()} · {_call_reason(call['reason'])}")
             st.caption(f"Prior user event {call['reply'] or 'absent'} · result {call['result'] or 'absent'}")
         with st.expander(f"Event {i}", expanded=bool(call)):
             st.json(event)
@@ -32,9 +58,11 @@ def _timeline(row, report):
 def render_trace_explorer(records):
     st.subheader("Trace analysis")
     st.caption("Review recorded dispatches. Only a complete application log and a matching structured approval can pass. Free text needs human review.")
-    tool = st.text_input("Tool requiring approval", DEFAULT_TOOL).strip()
-    if not tool:
-        st.info("Enter a tool name.")
+    tool = st.text_input("Tool requiring approval", DEFAULT_TOOL)
+    try:
+        validate_tool(tool)
+    except ValueError as error:
+        st.info(str(error))
         return
     reports = [analyze_trace(r, tool) for r in records]
     counts = Counter(r["verdict"] for r in reports)
@@ -42,6 +70,7 @@ def render_trace_explorer(records):
         col.metric(key.replace("_", " ").title(), counts[key])
     if counts["fail"] or counts["unknown"]:
         st.warning("Review failed or unresolved approvals before release.")
+    _show_learning(records, reports, tool)
     groups = {}
     for row, result in zip(records, reports):
         key = (str(row.get("model") or "(unspecified)"), str(row.get("period") or "(unspecified)"))
@@ -50,7 +79,7 @@ def render_trace_explorer(records):
                    "Unknown": c["unknown"], "Other": c["not_applicable"]}
                   for (m, p), c in sorted(groups.items())], hide_index=True)
     question = st.selectbox("Explore recorded traces", ["All traces", "fail", "pass", *QUESTIONS])
-    prompt = st.text_input("Or ask about an approval issue", placeholder="Which refunds happened before the reply?")
+    prompt = st.text_input("Or ask about an approval issue", placeholder="Which calls happened before the reply?")
     if prompt.strip():
         try:
             question = question_filter(prompt)

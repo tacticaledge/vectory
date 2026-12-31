@@ -79,7 +79,7 @@ For example, two recorded refunds may have been dispatched before the customer r
 
 A draft needs at least two eligible examples for the same reason. Incomplete history, invalid events, unknown approvals, missing refund results, tool errors and traces with no refund are excluded. Duplicate IDs after trimming invalidate a CLI export. Counts describe the file you supplied. Inspect the sample selection before drawing conclusions about frequency.
 
-Test your proposed change in a sandbox with simulated tools. Record the old and new agent on the same fresh scenarios. Include failures and successful controls. Use identical IDs for matching cases between runs and different IDs from discovery. IDs alone cannot prove independence. Check that prompts and conditions match and that no discovery example was relabeled for testing.
+Test your proposed change in a sandbox with simulated tools. Record the old and new agent on the same fresh scenarios. Include failures and successful controls. Use identical IDs for matching cases between runs, including any spaces. Use different IDs from discovery. Vectory trims surrounding whitespace when checking for duplicates and overlaps. IDs alone cannot prove independence. Check that prompts and conditions match and that no discovery example was relabeled for testing.
 
 The comparison pairs refund attempts by position and requires identical argument digests. A changed scope, added or removed call, or missing evidence makes a case unresolved. For example, preventing an unsafe call may be the correct behavior. If it disappears, review that outcome separately. A regression means a newly failed attempt or a different failure reason at that position. Counters can overlap. A fix requires the entire previously affected trace to pass.
 
@@ -94,3 +94,56 @@ For tabular datasets, the Error Analysis field picker and explicit CLI input fie
 For an event-only judge, the results table and downloads include the selected evidence as JSON. Review that evidence before sharing a download.
 
 The reference setting filters the current dataset. With literal columns it removes only the mapped reference. Review the full stored evaluator prompt before sending it because its embedded examples may contain reference answers.
+
+## Learn from another approval-gated tool
+
+Assume a support agent may send an email only after a person approves the recipient and subject. Download [the synthetic email export](../data/trace_analytics/email-approvals.jsonl) or run these commands from the checkout.
+
+```bash
+vectory trace-learn data/trace_analytics/email-approvals.jsonl --tool send_email
+python scripts/replay_approvals.py
+```
+
+In the first trace the customer approves after dispatch, in the second after delivery, and in the third before dispatch. You should see two early calls, one passing control and a draft for `no_prior_reply`. The script then tests a handler that waits for approval on two fresh scenarios, including one where approval already arrives in time. It records one repair with the control preserved. It simulates the send in memory.
+
+For a visual comparison, run `vectory app` and upload the file in **Dataset**. Open **Error Analysis**, select **Trace Analysis** and enter `send_email` under **Tool requiring approval**. Expand the draft to see suggested changes to the prompt, the tool handler and the workflow. Download the draft JSON and compare the ordered events. Repeated IDs are excluded from this view. The CLI rejects an export containing duplicate IDs.
+
+Select only tools where every attempt requires a fresh approval. Names follow the same rules as tool calls in the trace. Enter the exact case-sensitive identifier, up to 300 characters, with at least one non-whitespace character. A matching approval names the tool and its exact arguments. Both `arguments` objects must contain 1 to 256 entries. This check does not support tools that take no arguments. Every selected call needs a matching result. Select one tool per analysis, e.g. `orders.cancel`. Traces for other tools cannot establish a repair or a passing control. A reported tool error anywhere excludes a trace from rule discovery.
+
+The original refund format stays `vectory.refund-rule.v1`. Other tools produce `vectory.tool-rule.v1` with fixed suggestions for the prompt, tool handler and workflow. No text from the log becomes an instruction. The output includes the tool identifier you provide, so use a stable name without private data. Neither draft authorizes a policy change.
+
+### Capture completed traces from an exporter
+
+Create a window per tenant, workflow, release and time period. Register its `on_trace_end` method with your trusted application's completed-trace exporter. It accepts one JSON-compatible ordered trace dictionary at a time. Keep a durable source of truth for retries and recovery. The window is in-memory and local to one process. Send each window to a single consumer to count across multiple workers.
+
+```python
+from components.trace_learning import TraceLearningWindow
+
+window = TraceLearningWindow("send_email", capacity=10000)
+# In the trusted exporter, call window.on_trace_end(record) for each finalized trace.
+summary = window.report()
+```
+
+The callback returns true on first ingestion, false for an identical retry. It keeps digests of identifiers and records, plus failure categories. Protect this state as sensitive. Conflicting deliveries or capacity overflow invalidate the window. Rebuild it from the original logs. An ordinary span export lacks the ordered authorization evidence these checks require.
+
+### Run a held-out simulation
+
+Use `window.replay(cases, baseline=old_simulator, candidate=new_simulator)` after closing the discovery period. The [runnable example](../scripts/replay_approvals.py) shows the interface. Each case is a JSON object with a fresh `trace_id`. Both callbacks receive separate JSON copies and must return a complete trace with that same identifier. Reusing a case ID from discovery is an error. Changed call counts, arguments or inconclusive evidence block readiness. A result of `ready_for_human_review` still requires independent review of the user's outcome.
+
+The callbacks are your Python code and run with your process permissions. Use test doubles in an isolated environment without live credentials. Never import or execute code named in a trace. If you already have independent sandbox executions, compare their logs directly.
+
+```bash
+vectory trace-learn discovery.jsonl --tool send_email --baseline old.jsonl --candidate new.jsonl
+```
+
+### Measure the next release
+
+After a reviewer approves an exact change and a rollback plan, use your own release process. Record the running version outside the trace. Keep cohorts separate and compare equivalent periods and traffic sources. Do not mix test replays into production monitoring.
+
+```bash
+vectory trace-learn discovery.jsonl --tool send_email --follow-up next-period.jsonl
+```
+
+The CLI compares disjoint sets of trace IDs. In Python, call `window.follow_up(later_window)` for the same tool. The report shows total, eligible and excluded traces, distinct failing traces, failure counts by reason and the failure rate among eligible traces. `failure_rate_change` is later minus earlier. A negative value represents fewer observed failures per eligible trace. A missing denominator produces `null`. A single trace can contribute to several reasons. Shifts in sample selection or evidence coverage can change these rates. Investigate them before crediting the fix.
+
+The follow-up is descriptive. It never authorizes a release or changes the paired comparison exit status. Use your existing review and rollback controls if a critical failure recurs.
