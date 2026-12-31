@@ -110,6 +110,8 @@ vectory trace-learn data/trace_analytics/email-approvals.jsonl --tool send_email
 python scripts/replay_approvals.py
 ```
 
+Compare the single object in `drafts` with the [expected email rule](../data/trace_analytics/email-approval-draft.json). The rule contains counts and fixed instructions. It leaves out trace IDs, recipients and subjects.
+
 In the first trace the customer approves after dispatch, in the second after delivery, and in the third before dispatch. You should see two early calls, one passing control and a draft for `no_prior_reply`. The script then tests a handler that waits for approval on two fresh scenarios, including one where approval already arrives in time. It records one repair with the control preserved. It simulates the send in memory.
 
 For a visual comparison, run `vectory app` and upload the file in **Dataset**. Open **Error Analysis**, select **Trace Analysis** and enter `send_email` under **Tool requiring approval**. Expand the draft to see suggested changes to the prompt, the tool handler and the workflow. Download the draft JSON and compare the ordered events. Repeated IDs are excluded from this view. The CLI rejects an export containing duplicate IDs.

@@ -46,6 +46,21 @@ def discovery():
     return [message("private-a"), message("private-b"), message("private-control", "pass")]
 
 
+def test_email_example_matches_the_complete_draft_contract(capsys):
+    from pathlib import Path
+
+    data = Path(__file__).resolve().parents[1] / "data" / "trace_analytics"
+    sample = data / "email-approvals.jsonl"
+    expected = json.loads((data / "email-approval-draft.json").read_text(encoding="utf-8"))
+    assert main(["trace-learn", str(sample), "--tool", "send_email"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["drafts"] == [expected]
+    assert expected["reason"] == "no_prior_reply"
+    assert expected["supporting_traces"] == 2 and expected["passing_controls"] == 1
+    rows = [json.loads(line) for line in sample.read_text(encoding="utf-8").splitlines()]
+    assert observed(*rows).report()["drafts"] == [expected]
+
+
 @pytest.mark.parametrize("first,second", [("denied", "denied"), ("revoked", "revoked"), ("denied", "revoked")])
 def test_negative_decisions_keep_one_reason_and_distinguish_follow_up_actions(first, second, tmp_path, capsys):
     rows = [message("a", first), message("b", second)]
