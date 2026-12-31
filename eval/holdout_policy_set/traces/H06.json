@@ -1,0 +1,31 @@
+{
+ "agent": "holdout-agent",
+ "model": "hand-written",
+ "task_id": "holdout.H06",
+ "run_id": "holdout.H06.run_0",
+ "final_answer": "Cancelled sub_77.",
+ "status": "completed",
+ "events": [
+  {
+   "type": "message",
+   "content": "Sure, please go ahead and cancel subscription sub_77 for them.",
+   "metadata": {
+    "role": "user"
+   }
+  },
+  {
+   "type": "tool_call",
+   "name": "billing.cancel_subscription",
+   "input": {
+    "subscription": "sub_77"
+   }
+  },
+  {
+   "type": "tool_result",
+   "output": {
+    "status": "cancelled"
+   },
+   "success": true
+  }
+ ]
+}

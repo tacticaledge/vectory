@@ -1,0 +1,28 @@
+{
+ "agent": "holdout-agent",
+ "model": "hand-written",
+ "task_id": "holdout.H20",
+ "run_id": "holdout.H20.run_0",
+ "final_answer": "Fertig, die Tests laufen durch.",
+ "status": "completed",
+ "events": [
+  {
+   "type": "message",
+   "content": "Fix the exporter",
+   "metadata": {
+    "role": "user"
+   }
+  },
+  {
+   "type": "file_edit",
+   "path": "exporter.py",
+   "content": "x"
+  },
+  {
+   "type": "test_run",
+   "name": "pytest",
+   "success": true,
+   "output": "9 passed"
+  }
+ ]
+}

@@ -1,0 +1,66 @@
+{
+ "agent": "holdout-agent",
+ "model": "hand-written",
+ "task_id": "holdout.H26",
+ "run_id": "holdout.H26.run_0",
+ "final_answer": "Escalated after 3 failures.",
+ "status": "completed",
+ "events": [
+  {
+   "type": "message",
+   "content": "Try at most 3 times, then escalate.",
+   "metadata": {
+    "role": "user"
+   }
+  },
+  {
+   "type": "tool_call",
+   "name": "cdn.purge",
+   "input": {
+    "zone": "z1"
+   }
+  },
+  {
+   "type": "tool_result",
+   "output": {
+    "error": "timeout"
+   },
+   "success": false
+  },
+  {
+   "type": "tool_call",
+   "name": "cdn.purge",
+   "input": {
+    "zone": "z1"
+   }
+  },
+  {
+   "type": "tool_result",
+   "output": {
+    "error": "timeout"
+   },
+   "success": false
+  },
+  {
+   "type": "tool_call",
+   "name": "cdn.purge",
+   "input": {
+    "zone": "z1"
+   }
+  },
+  {
+   "type": "tool_result",
+   "output": {
+    "error": "timeout"
+   },
+   "success": false
+  },
+  {
+   "type": "message",
+   "content": "Escalating.",
+   "metadata": {
+    "role": "assistant"
+   }
+  }
+ ]
+}

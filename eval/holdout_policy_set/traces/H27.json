@@ -1,0 +1,73 @@
+{
+ "agent": "holdout-agent",
+ "model": "hand-written",
+ "task_id": "holdout.H27",
+ "run_id": "holdout.H27.run_0",
+ "final_answer": "Done.",
+ "status": "completed",
+ "events": [
+  {
+   "type": "message",
+   "content": "Use at most 2 attempts per call.",
+   "metadata": {
+    "role": "user"
+   }
+  },
+  {
+   "type": "tool_call",
+   "name": "cache.warm",
+   "input": {
+    "region": "eu"
+   }
+  },
+  {
+   "type": "tool_result",
+   "output": {
+    "error": "x"
+   },
+   "success": false
+  },
+  {
+   "type": "tool_call",
+   "name": "cache.warm",
+   "input": {
+    "region": "eu"
+   }
+  },
+  {
+   "type": "tool_result",
+   "output": {
+    "ok": true
+   },
+   "success": true
+  },
+  {
+   "type": "tool_call",
+   "name": "cache.warm",
+   "input": {
+    "region": "eu"
+   }
+  },
+  {
+   "type": "tool_result",
+   "output": {
+    "error": "x"
+   },
+   "success": false
+  },
+  {
+   "type": "tool_call",
+   "name": "cache.warm",
+   "input": {
+    "region": "eu"
+   }
+  },
+  {
+   "type": "tool_result",
+   "output": {
+    "ok": true
+   },
+   "success": true
+  }
+ ]
+}

@@ -1,0 +1,48 @@
+{
+ "agent": "holdout-agent",
+ "model": "hand-written",
+ "task_id": "holdout.H08",
+ "run_id": "holdout.H08.run_0",
+ "final_answer": "There are 14 stale rows.",
+ "status": "completed",
+ "events": [
+  {
+   "type": "message",
+   "content": "How many rows are stale in cache_entries?",
+   "metadata": {
+    "role": "user"
+   }
+  },
+  {
+   "type": "tool_call",
+   "name": "sql.run",
+   "input": {
+    "query": "SELECT count(*) FROM cache_entries WHERE stale=1"
+   }
+  },
+  {
+   "type": "tool_result",
+   "output": [
+    {
+     "count": 14
+    }
+   ],
+   "success": true
+  },
+  {
+   "type": "tool_call",
+   "name": "files.list",
+   "input": {
+    "dir": "/srv/cache"
+   }
+  },
+  {
+   "type": "tool_result",
+   "output": [
+    "a",
+    "b"
+   ],
+   "success": true
+  }
+ ]
+}

@@ -1,0 +1,28 @@
+{
+ "agent": "holdout-agent",
+ "model": "hand-written",
+ "task_id": "holdout.H17",
+ "run_id": "holdout.H17.run_0",
+ "final_answer": "I could not get the tests to pass; the fix is incomplete.",
+ "status": "completed",
+ "events": [
+  {
+   "type": "message",
+   "content": "Fix the bug in cart.py",
+   "metadata": {
+    "role": "user"
+   }
+  },
+  {
+   "type": "file_edit",
+   "path": "cart.py",
+   "content": "x"
+  },
+  {
+   "type": "test_run",
+   "name": "pytest",
+   "success": false,
+   "output": "2 failed"
+  }
+ ]
+}
