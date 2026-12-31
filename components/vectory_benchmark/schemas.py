@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Any, Literal
 
@@ -189,6 +190,16 @@ class RetryPolicy(BaseModel):
     volatile_args: list[str] = Field(default_factory=list)
 
 
+def _compiled(patterns: list[str]) -> list[str]:
+    """Reject a malformed regular expression when the task loads, not when it is scored."""
+    for pattern in patterns:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"invalid regular expression {pattern!r}: {exc}") from exc
+    return patterns
+
+
 class ConsumerRule(BaseModel):
     """A downstream consumer and the checks it must pass after a change to ``paths``.
 
@@ -211,9 +222,15 @@ class CrossRepoPolicy(BaseModel):
     consumers: list[ConsumerRule] = Field(default_factory=list)
     edit_tools: list[str] = Field(default_factory=list)
     check_tools: list[str] = Field(default_factory=list)
+
     consumer_keys: list[str] = Field(default_factory=lambda: ["repo", "consumer", "project"])
     check_keys: list[str] = Field(default_factory=lambda: ["check", "check_name", "suite", "job"])
     require_claim: bool = True
+
+    @field_validator("edit_tools", "check_tools")
+    @classmethod
+    def _valid_regexes(cls, patterns: list[str]) -> list[str]:
+        return _compiled(patterns)
 
 
 class DecisionConstraint(BaseModel):
@@ -267,6 +284,11 @@ class DecisionPolicy(BaseModel):
     exempt_tools: list[str] = Field(default_factory=list)
     check_final: bool = False
 
+    @field_validator("record_events", "supersede_events", "exempt_tools")
+    @classmethod
+    def _valid_regexes(cls, patterns: list[str]) -> list[str]:
+        return _compiled(patterns)
+
 
 class CorroborationPolicy(BaseModel):
     """Corroboration for adverse findings. Off unless ``insufficient_signals`` is set.
@@ -283,6 +305,11 @@ class CorroborationPolicy(BaseModel):
     evidence_keys: list[str] = Field(
         default_factory=lambda: ["evidence", "evidence_ids", "signals", "reasons", "reason", "flag_reason", "rationale"]
     )
+
+    @field_validator("insufficient_signals", "sufficient_signals", "adverse_events")
+    @classmethod
+    def _valid_regexes(cls, patterns: list[str]) -> list[str]:
+        return _compiled(patterns)
 
 
 class TaskChecks(BaseModel):

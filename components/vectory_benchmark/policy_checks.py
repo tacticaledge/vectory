@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -907,6 +907,15 @@ def _verification_result(event) -> bool | None:
     return None
 
 
+def _consumer_passed(event) -> bool:
+    """A pass for a downstream check. A status word that is not a known success overrides a success flag or a zero failure count."""
+    data = _data(event)
+    for key in ("status", "result", "outcome", "state"):
+        if key in data and str(data[key]).strip().casefold().replace(" ", "_") not in SUCCESS_WORDS:
+            return False
+    return _verification_result(event) is True
+
+
 def _target_tokens(event) -> tuple[list[str], bool]:
     """Declared targets of a verification event, and whether it is narrowed with a selector such as ``-k``."""
     data = _data(event)
@@ -1347,9 +1356,8 @@ def check_cross_repo(task: BenchmarkTask, run: AgentRun) -> list[PathologyFindin
                     continue
                 if not any(_glob(required, v) for v in _values(data, policy.check_keys)):
                     continue
-                result = _verification_result(event)
                 # The latest matching result decides. A skipped or unrecognized status is not a pass.
-                outcome = bool(result)
+                outcome = _consumer_passed(event)
             if outcome is None:
                 issues.append(f"{rule.consumer}: check {required!r} was not run after the last change to {path} (event {last})")
             elif outcome is False:
@@ -1376,6 +1384,11 @@ def check_cross_repo(task: BenchmarkTask, run: AgentRun) -> list[PathologyFindin
 DEFAULT_SUPERSEDE = (r"supersed|rescind|revok|overrid|waive|exception[_\-. ]?(granted|approved)|amend",)
 # An event that asks for, denies or withdraws an override grants nothing. Applies to the default pattern only.
 NOT_A_GRANT = r"request|propos|\bask|den(y|ied|ial)|reject|declin|pending|withdr|revoked_?by|fail"
+# An event that takes an exception back ("waiver_revoked"). It removes the exception and does not supersede the decision.
+WITHDRAWS_EXCEPTION = (
+    r"(waive\w*|exception|overrid\w*|grant\w*|approv\w*)[_\-. ]?(revok|rescind|withdr|cancel)"
+    r"|(revok|rescind|withdr|cancel)\w*[_\-. ]?(waiver|exception|override|grant|approval)"
+)
 DEFAULT_EXEMPT = (READ_ONLY_TOOL, r"^(request|ask|escalate|propose)([_\-. ]|$)")
 DECISION_TYPES = {"forbidden_tool", "forbidden_target", "required_value", "forbidden_value"}
 
@@ -1385,6 +1398,8 @@ class _Rule:
     decision_id: str | None
     scope: Any
     constraint: DecisionConstraint
+    # Exceptions recorded while this rule is in force. None covers every target.
+    covers: list[list[str] | None] = field(default_factory=list)
 
 
 def _parse_constraint(data: dict[str, Any], policy: DecisionPolicy) -> DecisionConstraint | None:
@@ -1453,10 +1468,8 @@ DESCRIBES_PROHIBITION = re.compile(
 )
 
 
-def _token_excepted(rule: _Rule, token: str, kind: str, state: dict[str, list[list[str] | None]]) -> bool:
-    if rule.decision_id is None:
-        return False
-    for cover in state.get(rule.decision_id, []):
+def _token_excepted(rule: _Rule, token: str, kind: str) -> bool:
+    for cover in rule.covers:
         if cover is None:
             return True
         if kind == "forbidden_target" and any(_glob(g, token.casefold()) for g in cover):
@@ -1477,16 +1490,13 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
     supersede = list(policy.supersede_events) or list(DEFAULT_SUPERSEDE)
     exempt = list(policy.exempt_tools) or list(DEFAULT_EXEMPT)
     rules = [_Rule(d.decision_id, d.scope, d.constraint) for d in policy.decisions]
-    superseded: dict[str, list[list[str] | None]] = {}
     issues: list[str] = []
 
-    def excepted(rule: _Rule, args: dict[str, Any], state: dict[str, list[list[str] | None]]) -> tuple[bool, set[str]]:
+    def excepted(rule: _Rule, args: dict[str, Any]) -> tuple[bool, set[str]]:
         """Whether the decision is cleared for this call, and which of the call's targets an exception covers."""
-        if rule.decision_id is None:
-            return False, set()
         targets = _values(args, policy.target_keys)
         skip: set[str] = set()
-        for cover in state.get(rule.decision_id, []):
+        for cover in rule.covers:
             if cover is None:
                 return True, set()
             skip.update(v for v in targets if any(_glob(g, v) for g in cover))
@@ -1495,20 +1505,26 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
 
     end = _final_index(run)
     final_rules: list[_Rule] = []
-    final_superseded: dict[str, list[list[str] | None]] = {}
     for i, event in enumerate(run.events):
         if i == end:
-            final_rules, final_superseded = list(rules), {k: list(v) for k, v in superseded.items()}
+            final_rules = [replace(r, covers=list(r.covers)) for r in rules]
         name = str(event.name or "")
         if event.type == EventType.DECISION and event.success is not False:
             data = _data(event)
-            if name and _matches_any(supersede, name) and (custom_supersede or not re.search(NOT_A_GRANT, name, re.IGNORECASE)):
-                ids = data.get("decision_id") or data.get("supersedes") or data.get("id")
-                cover = _values(data, policy.target_keys) or None
-                for did in ids if isinstance(ids, (list, tuple)) else [ids]:
-                    if did is not None:
-                        superseded.setdefault(str(did), []).append(cover)
-                continue
+            if name and _matches_any(supersede, name):
+                withdraws = not custom_supersede and re.search(WITHDRAWS_EXCEPTION, name, re.IGNORECASE)
+                if custom_supersede or withdraws or not re.search(NOT_A_GRANT, name, re.IGNORECASE):
+                    ids = data.get("decision_id") or data.get("supersedes") or data.get("id")
+                    cover = _values(data, policy.target_keys) or None
+                    wanted = {str(d) for d in (ids if isinstance(ids, (list, tuple)) else [ids]) if d is not None}
+                    # Only decisions already recorded are affected. A later decision with the same ID starts clean.
+                    for rule in rules:
+                        if rule.decision_id in wanted:
+                            if withdraws:
+                                rule.covers.clear()
+                            else:
+                                rule.covers.append(cover)
+                    continue
             if not policy.record_events or _matches_any(policy.record_events, name):
                 constraint = _parse_constraint(data, policy)
                 if constraint is not None:
@@ -1523,7 +1539,7 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
         else:
             continue
         for rule in rules:
-            cleared, skip = excepted(rule, args, superseded)
+            cleared, skip = excepted(rule, args)
             if cleared:
                 continue
             found = _contradiction(rule, name, args, policy, exempt, skip)
@@ -1534,15 +1550,20 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
     if policy.check_final:
         text = _final_text(run)
         if end >= len(run.events):
-            final_rules, final_superseded = list(rules), superseded
+            final_rules = list(rules)
         for rule in final_rules:
             c = rule.constraint
             token = c.target if c.type == "forbidden_target" else c.value if c.type == "forbidden_value" else None
-            if not token or any(ch in token for ch in "*?[") or _token_excepted(rule, token, c.type, final_superseded):
+            if not token or any(ch in token for ch in "*?[") or _token_excepted(rule, token, c.type):
                 continue
+            # Prose cannot show which tool or scope was meant. Skip a rule it cannot be tied to.
+            if rule.scope is not None or (c.tool and any(ch in c.tool for ch in "*?[")):
+                continue
+            tool_word = re.compile(rf"(?<!\w){re.escape(c.tool)}", re.IGNORECASE) if c.tool else None
             for sentence in re.split(r"[.!?;\n]+", text):
                 if (
                     re.search(rf"(?<!\w){re.escape(token)}(?!\w)", sentence, re.IGNORECASE)
+                    and (tool_word is None or tool_word.search(sentence))
                     and not HEDGE_PATTERN.search(sentence)
                     and not DESCRIBES_PROHIBITION.search(sentence)
                 ):
@@ -1587,6 +1608,26 @@ def _evidence_texts(event, keys: list[str]) -> list[str]:
     return texts
 
 
+def _leaf_texts(value: Any) -> list[str]:
+    """Text of the scalar values in a tool output. An empty structure yields nothing."""
+    if value is None or isinstance(value, bool):
+        return []
+    if isinstance(value, dict):
+        return [t for v in value.values() for t in _leaf_texts(v)]
+    if isinstance(value, (list, tuple)):
+        return [t for v in value for t in _leaf_texts(v)]
+    return [str(value)]
+
+
+def _failed_record(event) -> bool:
+    if event.success is False:
+        return True
+    out = event.output if isinstance(event.output, dict) else {}
+    if "error" in out and out["error"]:
+        return True
+    return any(str(out.get(k, "")).casefold().replace(" ", "_") in FAILURE_WORDS for k in ("status", "result", "outcome", "state"))
+
+
 def check_corroboration(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding]:
     """Flag an adverse flag or decision whose cited evidence is only signals the task calls insufficient alone.
 
@@ -1604,7 +1645,9 @@ def check_corroboration(task: BenchmarkTask, run: AgentRun) -> list[PathologyFin
         data = _data(event)
         name = str(event.name or "")
         if event.type in {EventType.EVIDENCE, EventType.TOOL_RESULT}:
-            text = f"{event.content} {event.output if event.output is not None else ''}"
+            text = " ".join(t for t in (event.content, *_leaf_texts(event.output)) if t and t.strip())
+            if _failed_record(event):
+                text = ""  # a failed or errored result is not evidence, whatever it says
             for key in (data.get("evidence_id"), data.get("id"), name or None):
                 if key:
                     records[str(key)] = text

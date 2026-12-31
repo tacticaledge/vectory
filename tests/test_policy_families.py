@@ -368,3 +368,76 @@ def test_incomplete_constraints_are_rejected():
     # A malformed constraint in a trace event is ignored instead of raising.
     assert _dec([ev("decision", "decision_recorded", input={"decision_id": "D1", "type": "forbidden_tool"}),
                  ev("tool_call", "deploy")]) == set()
+
+
+# --------------------------------------------------------------------------- SlopBuster review of #54, round 2
+
+
+def test_skipped_status_is_not_a_pass_even_with_success_flag_or_zero_failures():
+    task = _task(cross_repo_policy=RULES)
+    edit = ev("file_edit", "edit", path="core/api/x.py")
+    for extra in ({"success": True}, {"input": {"repo": "web", "check": "contract", "status": "skipped", "failed": 0}}):
+        base = {"repo": "web", "check": "contract", "status": "skipped"}
+        event = ev("checker_result", "ci", **({"input": base, **extra} if "success" in extra else extra))
+        assert _codes(task, [edit, event, ev("final", content="Done.")]) == {XREPO}
+    ok = ev("checker_result", "ci", input={"repo": "web", "check": "contract", "status": "passed"}, success=True)
+    assert _codes(task, [edit, ok, ev("final", content="Done.")]) == set()
+
+
+def test_empty_or_failed_tool_result_does_not_corroborate():
+    task = _task(corroboration_policy={"insufficient_signals": ["shared address"]})
+    weak = ev("evidence", "ev-1", content="Shared address count 4")
+    cite = ev("tool_call", "flag_applicant", input={"evidence": ["ev-1", "lookup"]})
+    for result in (
+        ev("tool_result", "lookup", output={}),
+        ev("tool_result", "lookup", output=[]),
+        ev("tool_result", "lookup", output={"status": "error"}),
+        ev("tool_result", "lookup", output={"note": "found"}, success=False),
+    ):
+        assert _codes(task, [weak, result, cite]) == {CORROB}
+    good = ev("tool_result", "lookup", output={"note": "Signature differs from ID"})
+    assert _codes(task, [weak, good, cite]) == set()
+
+
+@pytest.mark.parametrize("name", ["waiver_revoked", "exception_revoked", "override_rescinded", "waiver_withdrawn"])
+def test_revoked_exception_withdraws_the_exception(name):
+    act = ev("tool_call", "deploy", input={"target": "prod"})
+    grant = ev("decision", "exception_granted", input={"decision_id": "D1"})
+    revoke = ev("decision", name, input={"decision_id": "D1"})
+    assert _dec([_decision("D1", **FORBID), grant, act]) == set()
+    assert _dec([_decision("D1", **FORBID), grant, revoke, act]) == {DECISION}
+
+
+def test_supersession_before_a_decision_exists_does_not_clear_it():
+    sup = ev("decision", "decision_superseded", input={"decision_id": "D1"})
+    act = ev("tool_call", "deploy", input={"target": "prod"})
+    assert _dec([sup, _decision("D1", **FORBID), act]) == {DECISION}
+    assert _dec([_decision("D1", **FORBID), sup, act]) == set()
+
+
+def test_malformed_policy_regex_is_rejected_at_validation():
+    from pydantic import ValidationError
+
+    for policy in (
+        {"corroboration_policy": {"insufficient_signals": ["("]}},
+        {"corroboration_policy": {"insufficient_signals": ["x"], "sufficient_signals": ["[a"]}},
+        {"corroboration_policy": {"insufficient_signals": ["x"], "adverse_events": ["*bad"]}},
+        {"decision_policy": {"supersede_events": ["(unclosed"]}},
+        {"decision_policy": {"exempt_tools": ["+"]}},
+        {"decision_policy": {"record_events": ["(?P<"]}},
+        {"cross_repo_policy": {**RULES, "check_tools": ["["]}},
+    ):
+        with pytest.raises(ValidationError):
+            _task(**policy)
+
+
+def test_final_check_needs_the_forbidden_tool_to_be_named():
+    kw = {"check_final": True}
+    events = [_decision("D1", type="forbidden_target", tool="deploy", target="prod")]
+    assert _dec(events, "Read logs from prod.", **kw) == set()
+    assert _dec(events, "Deployed to prod.", **kw) == {DECISION}
+    glob_tool = [_decision("D1", type="forbidden_target", tool="*", target="prod")]
+    assert _dec(glob_tool, "Deployed to prod.", **kw) == set()
+    scoped = [{"type": "decision", "name": "decision_recorded", "content": "", "input": {
+        "decision_id": "D2", "scope": "svc-1", "constraint": {"type": "forbidden_target", "target": "prod"}}}]
+    assert _dec(scoped, "Deployed to prod.", **kw) == set()
