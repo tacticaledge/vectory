@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
+import re
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
@@ -221,11 +222,41 @@ def case_for(record: dict, result: dict, tool: str) -> dict:
                           scopes=[c["scope"] for c in result["calls"]]).model_dump()
 
 
-def _is_decision_question(text: str) -> bool:
-    """Match only a complete user decision. Unknown actors and qualifiers stay unresolved."""
-    import re
+# Match complete positive phrases. A keyword inside a negation or a second
+# condition must never silently select rows for just that keyword.
+_ISSUE_PHRASES = {
+    "no_prior_reply": (
+        r"early|before|premature|prior",
+        r"(?:early|premature) (?:tool )?(?:calls?|actions?|refunds?)",
+        r"(?:(?:tool calls?|calls?|actions?|refunds?) (?:(?:came|happened|ran|occurred) )?)?(?:before|prior to) (?:(?:a|the|user) )?(?:reply|approval|consent|authorization)",
+    ),
+    "scope_mismatch": (
+        r"different|differed|mismatch|changed|wrong",
+        r"(?:changed|different|wrong) (?:scope|tool name|tools?|arguments?)",
+        r"(?:scope|tool name|tools?|arguments?|tool name or arguments) (?:changed|mismatch)",
+        r"(?:calls?|actions?|refunds?) differed from (?:the )?approval",
+    ),
+    "tool_error": (
+        r"(?:tool )?(?:errors?|errored)",
+        r"(?:tools?|(?:tool )?calls?|traces?) (?:returned|had|with|show) (?:an )?(?:tool )?errors?",
+        r"(?:tools?|(?:tool )?calls?) errored",
+    ),
+    "repeated_call": (
+        r"repeated|repeat|retr(?:y|ies)|retried|twice",
+        r"(?:repeat|repeated|retried) (?:tool )?calls?",
+        r"traces? repeated (?:the )?(?:tool )?call",
+        r"(?:tool )?calls? (?:ran twice|were repeated|were retried)",
+    ),
+    "unknown": (
+        r"unknowns?|incomplete|review|uncertain|needs review",
+        r"(?:unknown|incomplete|uncertain) (?:calls?|traces?)",
+        r"(?:calls?|traces?) (?:needs? review|(?:are|were) (?:unknown|incomplete|uncertain))",
+    ),
+}
 
-    phrase = re.sub(r"^(?:which |what |show (?:me )?|list )", "", re.sub(r"[?.]$", "", text).strip())
+
+def _is_decision_question(phrase: str) -> bool:
+    """Require an explicit approval decision and a supported actor."""
     phrase = re.sub(r"^(?:(?:tool )?calls? (?:followed|(?:happened |occurred |ran )?after|had|with|involved)|traces? (?:show|showing|include|with|had)) ", "", phrase)
     phrase = re.sub(r"^(?:a|an|the) ", "", phrase)
     phrase = re.sub(r"\b(?:approvals?|consent|authorization)\b", "approval", phrase)
@@ -235,35 +266,21 @@ def _is_decision_question(text: str) -> bool:
         r"(?:denied|declined|refused|rejected|revoked|withdrawn) approval",
         r"(?:(?:user|customer) )?(?:denials?|refusals?|rejections?) of approval",
         r"approval (?:denials?|refusals?|rejections?|withdrawals?|revocations?)",
-        r"(?:withdrawals?|revocations?)(?: (?:of|involved) approval)?",
+        r"(?:withdrawals?|revocations?) (?:of|involved) approval",
     )
     return any(re.fullmatch(form, phrase) for form in forms)
 
 
 def question_filter(question: str) -> str:
-    """Resolve supported English questions locally. Never silently broaden an unknown query."""
-    import re
-
+    """Resolve one supported English question locally."""
     text = " ".join(question.lower().split())
-    # "Prior approval" describes the decision, not when the call ran.
-    timing = re.sub(r"\bprior (?=(?:approvals?|consent|authorization)\b)", "", text)
-    words = set(re.findall(r"[a-z]+", timing))
-    if not words:
+    if not text:
         raise ValueError("Enter a trace question")
-    if words & {"not", "except", "exclude", "never"}:
-        raise ValueError("Negated questions are unsupported")
-    if re.search(r"\b(?:denied|denies|deny|denials?|denying|decline[ds]?|declining|refuse[ds]?|refusing|refusals?|reject(?:ed|s|ing|ions?)?|withdraw(?:n|als?|s)?|withdrew|revoke[ds]?|revoking|revocations?)\b", timing):
-        if _is_decision_question(timing):
-            return "approval_withdrawn"
-        raise ValueError("Ask separately about user approval decisions or tool errors")
-    topics = {
-        "no_prior_reply": {"early", "before", "premature", "prior"},
-        "scope_mismatch": {"different", "differed", "mismatch", "changed", "wrong"},
-        "tool_error": {"error", "errors", "errored"},
-        "repeated_call": {"repeated", "repeat", "retries", "retried", "twice"},
-        "unknown": {"unknown", "incomplete", "review", "uncertain"},
-    }
-    found = [key for key, synonyms in topics.items() if words & synonyms]
-    if len(found) != 1:
-        raise ValueError("Ask about one of early calls, changed scope, errors, retries, unknowns, approval denials or revocations")
-    return found[0]
+    phrase = re.sub(r"^(?:which |what |show (?:me )?|list )", "", re.sub(r"[?.]$", "", text).strip())
+    decision = re.sub(r"\bprior (?=(?:approvals?|consent|authorization)\b)", "", phrase)
+    if _is_decision_question(decision):
+        return "approval_withdrawn"
+    for field, forms in _ISSUE_PHRASES.items():
+        if any(re.fullmatch(form, phrase) for form in forms):
+            return field
+    raise ValueError("Ask about one issue. Try early calls, changed scope, tool errors, retries, unknowns or approval denials. Mention approval for withdrawals and revocations.")

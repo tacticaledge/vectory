@@ -131,6 +131,19 @@ def test_negative_decision_labels_keep_legacy_filter_and_tool_errors_separate():
 
 
 @pytest.mark.parametrize("query", [
+    "Which errors occurred while the user was withdrawing approval?",
+    "Which calls followed withdrawals?",
+    "Which calls followed revocations?",
+    "Which calls were without errors?",
+    "Which calls had no errors?",
+    "Which calls did not return errors?",
+    "Which traces never repeated the call?",
+    "Which calls changed after a reply?",
+    "Which early calls involved a tool timeout?",
+    "Which traces need review except retries?",
+    "Which actions differed from the approval and ran twice?",
+    "Show tool errors for account A",
+    "Which calls had errors or missing results?",
     "Which traces show denial of approval and tool errors?",
     "Which tools denied approval?",
     "Which tool result denied prior approval?",
@@ -156,11 +169,33 @@ def test_negative_decision_labels_keep_legacy_filter_and_tool_errors_separate():
     "Which traces had approval refused and errors?",
     "Which traces show rejection of approval and retries?",
 ])
-def test_ambiguous_tool_decisions_do_not_select_user_refusals(query):
+def test_ambiguous_or_qualified_questions_do_not_select_a_single_issue(query):
     from components.trace_analytics import question_filter
 
     with pytest.raises(ValueError):
         question_filter(query)
+
+
+def test_complete_question_forms_cover_the_picker_and_shortcuts():
+    from components.trace_analytics import QUESTIONS, question_filter
+
+    for query, issue in QUESTIONS.items():
+        assert question_filter(query) == issue
+    for query, issue in {
+        "Which calls happened before the reply?": "no_prior_reply",
+        "Which calls happened before a reply?": "no_prior_reply",
+        "Which refunds happened before approval?": "no_prior_reply",
+        "Which tool name changed?": "scope_mismatch",
+        "Which calls had errors?": "tool_error",
+        "Which calls followed withdrawals of approval?": "approval_withdrawn",
+        "Approval revocations": "approval_withdrawn",
+        "early calls": "no_prior_reply",
+        "changed scope": "scope_mismatch",
+        "retries": "repeated_call",
+        "unknowns": "unknown",
+        "  Show   Me TOOL Errors.": "tool_error",
+    }.items():
+        assert question_filter(query) == issue
 
 
 @pytest.mark.parametrize("query", [
