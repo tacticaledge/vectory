@@ -130,12 +130,18 @@ def _key(trace: dict) -> str:
     return _digest(ident.strip())
 
 
-def _reports(records: Iterable[dict], tool: str, *, aggregate: bool = False) -> dict:
+def _reports(records: Iterable[dict], tool: str, *, aggregate: bool = False,
+             pair_ids: dict[str, str] | None = None) -> dict:
     reports = {}
     for row in records:
         key = _key(row)
         if key in reports:
             raise ValueError("Duplicate trace_id in export")
+        if pair_ids is not None:
+            # Trimming prevents overlap tricks but cannot establish an exact pair.
+            exact = _digest(row["trace_id"])
+            if pair_ids.setdefault(key, exact) != exact:
+                raise ValueError("Use identical trace IDs in both held-out runs")
         report = analyze_trace(row, tool)
         reports[key] = _observation(report) if aggregate else report
     if not reports:
@@ -281,7 +287,9 @@ def learn_from_traces(records: Iterable[dict], *, tool: str = DEFAULT_TOOL,
         raise ValueError("Supply --baseline and --candidate together")
     discovery = _reports(records, tool, aggregate=True)
     if baseline is not None and candidate is not None:
-        before, after = _reports(baseline, tool), _reports(candidate, tool)
+        pair_ids: dict[str, str] = {}
+        before = _reports(baseline, tool, pair_ids=pair_ids)
+        after = _reports(candidate, tool, pair_ids=pair_ids)
         result = _paired(tool, discovery, before, after)
     else:
         before = {}
@@ -399,8 +407,10 @@ class TraceLearningWindow:
         def evaluate(simulator):
             results = {}
             for key, encoded in scenarios.items():
-                trace = simulator(json.loads(encoded))
-                if _key(trace) != key:
+                case = json.loads(encoded)
+                expected_id = case["trace_id"]
+                trace = simulator(case)
+                if not isinstance(trace, dict) or trace.get("trace_id") != expected_id:
                     raise ValueError("Simulator returned a different case ID")
                 results[key] = analyze_trace(trace, self.tool)
             return results

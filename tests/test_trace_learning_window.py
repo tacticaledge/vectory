@@ -225,6 +225,22 @@ def test_replay_rejects_overlap_before_invoking_simulators_and_checks_returned_i
     assert len(called) == 1
 
 
+@pytest.mark.parametrize("changed", ["baseline", "candidate"])
+def test_replay_checks_the_original_exact_id_even_when_the_callback_edits_its_copy(changed):
+    window = observed(*discovery())
+
+    def rename(case):
+        case["trace_id"] += " "
+        return message(case["trace_id"], "pass")
+
+    def same(case):
+        return message(case["trace_id"])
+
+    handlers = {"baseline": same, "candidate": same, changed: rename}
+    with pytest.raises(ValueError, match="different case ID"):
+        window.replay([{"trace_id": "fresh"}], **handlers)
+
+
 def test_concurrent_discovery_invalidates_the_replay_decision():
     window = observed(*discovery())
 
