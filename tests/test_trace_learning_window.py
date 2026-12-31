@@ -258,3 +258,28 @@ def test_last_window_check_covers_comparison_itself(monkeypatch, invalidate):
             baseline=lambda c: message(c["trace_id"], "early" if c["trace_id"] == "delay" else "pass"),
             candidate=lambda c: message(c["trace_id"], "pass"),
         )
+
+
+def test_follow_up_holds_both_cohorts_stable_in_either_direction(monkeypatch):
+    import components.trace_learning as learning
+
+    earlier = observed(message("x"))
+    later = observed(message("y", "pass"))
+    compare = learning._follow_up
+
+    def guarded(before, after):
+        assert earlier._lock.locked() and later._lock.locked()
+        return compare(before, after)
+
+    monkeypatch.setattr(learning, "_follow_up", guarded)
+    assert earlier.follow_up(later)["failure_rate_change"] == -1.0
+    assert later.follow_up(earlier)["failure_rate_change"] == 1.0
+    assert later.on_trace_end(message("x"))
+    with pytest.raises(ValueError, match="overlap"):
+        earlier.follow_up(later)
+    with pytest.raises(ValueError, match="Conflicting"):
+        later.on_trace_end(message("x", "pass"))
+    with pytest.raises(ValueError, match="invalid window"):
+        earlier.follow_up(later)
+    with pytest.raises(ValueError, match="invalid window"):
+        later.follow_up(earlier)

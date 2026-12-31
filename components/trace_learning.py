@@ -336,17 +336,25 @@ class TraceLearningWindow:
             return self._observations.copy()
 
     def report(self) -> LearningReport:
-        observations = self._snapshot()
-        result = _summary(self.tool, observations.values())
-        result["tool"] = self.tool
-        result["measurement"] = _rates(observations.values())
-        return result
+        with self._lock:
+            self._check_valid()
+            result = _summary(self.tool, self._observations.values())
+            result["tool"] = self.tool
+            result["measurement"] = _rates(self._observations.values())
+            return result
 
     def follow_up(self, later: TraceLearningWindow) -> FollowUp:
         """Compare independent observed windows. Selection changes can affect these rates."""
         if later.tool != self.tool or later is self:
             raise ValueError("Provide separate review windows for the same tool")
-        return _follow_up(self._snapshot(), later._snapshot())
+        # Read a single instant. Holding both locks through validation and
+        # counting prevents a retry or conflicting delivery from moving one
+        # cohort mid-comparison. Opposite comparisons take the same lock order.
+        first, second = sorted((self, later), key=id)
+        with first._lock, second._lock:
+            self._check_valid()
+            later._check_valid()
+            return _follow_up(self._observations, later._observations)
 
     def replay(self, cases: Iterable[dict], *, baseline: Callable[[dict], dict],
                candidate: Callable[[dict], dict]) -> LearningReport:
