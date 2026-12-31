@@ -13,7 +13,7 @@ def _show_learning(records, reports, tool):
     try:
         summary = _review_drafts(records, reports, tool)
     except ValueError:
-        st.caption("For draft rules, choose a tool with a short identifier such as send_email.")
+        st.caption("For draft rules, enter an exact tool name of up to 300 characters.")
         return
     st.markdown("#### Learn from approval failures")
     st.caption(f"{summary['eligible_traces']} eligible traces · {summary['passing_controls']} passing controls · "
@@ -62,8 +62,8 @@ def _timeline(row, report):
 def render_trace_explorer(records):
     st.subheader("Trace analysis")
     st.caption("Review recorded dispatches. Only a complete application log and a matching structured approval can pass. Free text needs human review.")
-    tool = st.text_input("Tool requiring approval", DEFAULT_TOOL).strip()
-    if not tool:
+    tool = st.text_input("Tool requiring approval", DEFAULT_TOOL)
+    if not tool.strip():
         st.info("Enter a tool name.")
         return
     reports = [analyze_trace(r, tool) for r in records]

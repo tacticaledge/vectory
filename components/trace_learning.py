@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 from threading import Lock
 from typing import Literal, TypedDict
 
-from .trace_analytics import DEFAULT_TOOL, _digest, analyze_trace
+from pydantic import TypeAdapter, ValidationError
+
+from .trace_analytics import DEFAULT_TOOL, Identifier, _digest, analyze_trace
 
 Observation = frozenset[str] | None
+_TOOL = TypeAdapter(Identifier)
 
 
 class ChangeSuggestions(TypedDict):
@@ -110,9 +112,10 @@ _GUIDANCE = {
 
 
 def validate_tool(tool: str) -> str:
-    if not isinstance(tool, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,63}", tool):
-        raise ValueError("Select an exact tool name of up to 64 characters starting with a letter")
-    return tool
+    try:
+        return _TOOL.validate_python(tool, strict=True)
+    except ValidationError:
+        raise ValueError("Select an exact, nonblank tool name of up to 300 characters") from None
 
 
 def _key(trace: dict) -> str:

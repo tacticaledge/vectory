@@ -71,7 +71,7 @@ def test_cli_tool_scopes_every_stage_and_preserves_held_out_controls(tmp_path, c
     assert json.loads(capsys.readouterr().out)["comparisons"][0]["unresolved"] == 1
 
 
-@pytest.mark.parametrize("tool", ["", None, " ", "a b", "0", "x/y", "a\n", "x" * 65, "A:bad"])
+@pytest.mark.parametrize("tool", ["", None, " ", "\t\n", 3, False, "x" * 301])
 def test_tool_name_is_a_bounded_identifier(tool):
     with pytest.raises(ValueError):
         learn_from_traces(discovery(), tool=tool)
@@ -99,6 +99,15 @@ def test_guidance_matches_the_selected_tool_and_excludes_unreliable_evidence(sta
     assert "private-" not in json.dumps(report)
     assert learn_from_traces(rows, tool=tool)["drafts"] == [draft]
     assert learn_from_traces(rows)["drafts"] == []
+
+
+@pytest.mark.parametrize("tool", ["_send_email", "mcp/v2.mail", "orders:cancel", "Mail send", "送" * 300])
+def test_exact_trace_identifiers_are_supported_in_all_learning_paths(tool):
+    records = [message(key, tool=tool) for key in ("a", "b")]
+    result = learn_from_traces(records, tool=tool)
+    assert result["drafts"][0]["tool"] == tool
+    assert observed(*records, tool=tool).report()["drafts"] == result["drafts"]
+    assert learn_from_traces(records, tool="other")["eligible_traces"] == 0
 
 
 def test_watch_callback_is_idempotent_under_concurrent_retries_and_rejects_conflicts():
