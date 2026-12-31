@@ -242,20 +242,22 @@ def question_filter(question: str) -> str:
         "approval_withdrawn": {"withdrawn", "withdrew", "withdrawal", "withdrawals", "revoked", "revocation", "revocations"},
     }
     found = {key for key, synonyms in topics.items() if words & synonyms}
-    # A tool result marked "denied" is an execution error. Only match
-    # explicit approval wording when looking for the user's decision.
+    # Recognize a refusal as a separate topic before resolving the question,
+    # even when other words separate the approval from the decision.
     if re.search(
-        r"\b(?:approvals? (?:(?:(?:was|were) )?(?:denied|declined)|denials?)"
-        r"|(?:denied|denies|deny|decline[ds]?|denials? of) approvals?)\b",
+        r"\b(?:denied|denies|deny|denials?|denying|decline[ds]?|declining|refuse[ds]?|refusing|refusals?|reject(?:ed|s|ing|ions?)?)\b",
         timing,
     ):
+        if not re.search(r"\b(?:approvals?|consent|authorization)\b", timing):
+            raise ValueError("Ask separately about user approval decisions or tool errors")
         found.add("approval_withdrawn")
-    # "Tool calls" names the events being inspected. A tool or its result
-    # could itself be the subject of "denied". Don't guess in that case.
-    if "approval_withdrawn" in found and re.search(
-        r"\b(?:tools?(?! calls?\b)|results?|responses?|status(?:es)?)\b", timing
-    ):
-        raise ValueError("Ask separately about user approval decisions or tool errors")
+    if "approval_withdrawn" in found:
+        # "Tool calls followed a denial" puts the dispatch after the
+        # decision. "Tool calls denied approval" has an ambiguous subject.
+        subject = re.sub(r"\b(?:tool )?calls? (?:followed|(?:happened |occurred |ran )?after)\b", "", timing)
+        subject = re.sub(r"\bcalls? (?:had|with|involved)\b", "", subject)
+        if re.search(r"\b(?:tools?|calls?|results?|responses?|status(?:es)?|agents?|servers?|providers?|apis?)\b", subject):
+            raise ValueError("Ask separately about user approval decisions or tool errors")
     if len(found) != 1:
         raise ValueError("Ask about one of early calls, changed scope, errors, retries, unknowns, approval denials or revocations")
     return found.pop()

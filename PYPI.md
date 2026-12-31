@@ -44,7 +44,7 @@ In the local Streamlit interface, upload the file under **Dataset**, open **Erro
 
 ### Refund approvals
 
-Run `vectory trace-learn discovery.jsonl` on trusted application logs to draft a rule for recurring approval failures. Test a proposed change on fresh, matched scenarios with `--baseline previous.jsonl --candidate proposed.jsonl`. Use identical case IDs across these two files, including any spaces. Keep them separate from discovery. The [refund walkthrough](https://github.com/tacticaledge/vectory/blob/v1.16.2/docs/trace_analytics.md#learn-from-refund-approval-failures) explains how to collect evidence and interpret unresolved cases. Drafts require human review. The command never changes a policy or executes a refund.
+Run `vectory trace-learn discovery.jsonl` on trusted application logs to draft a rule for recurring approval failures. Test a proposed change on fresh, matched scenarios with `--baseline previous.jsonl --candidate proposed.jsonl`. Use identical case IDs across these two files, including any spaces. Keep them separate from discovery. The [refund walkthrough](https://github.com/tacticaledge/vectory/blob/v1.16.2/docs/trace_analytics.md#learn-from-refund-approval-failures) explains how to collect evidence and interpret unresolved cases. If the user approved a different tool or different arguments, the draft calls for fresh approval. Drafts require human review. The command never changes a policy or executes a refund.
 
 ## Review the evidence a judge receives
 

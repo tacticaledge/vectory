@@ -121,6 +121,12 @@ def test_negative_decision_labels_keep_legacy_filter_and_tool_errors_separate():
     "Which tool result denied prior approval?",
     "Which approvals were declined by the tool?",
     "Which tools revoked approval?",
+    "Which tool calls denied approval?",
+    "Which tool calls were denied approval?",
+    "Which early calls followed approval that was denied?",
+    "Which early calls followed a user refusal?",
+    "Which traces had approval refused and errors?",
+    "Which traces show rejection of approval and retries?",
 ])
 def test_ambiguous_tool_decisions_do_not_select_user_refusals(query):
     from components.trace_analytics import question_filter
@@ -139,12 +145,27 @@ def test_cli_separates_tool_errors_from_denial_of_approval(tmp_path, capsys):
         ("Which traces show denial of approval?", "refusal"),
         ("Which calls followed denials of prior approval?", "refusal"),
         ("Which tool calls followed denied approval?", "refusal"),
+        ("Which tool calls happened after the user declined approval?", "refusal"),
+        ("Which calls followed approval that was denied?", "refusal"),
+        ("Which replies denied or withdrew approval?", "refusal"),
         ("Which tools returned errors?", "execution"),
     ]:
         assert main(["trace-check", str(path), "--tool", "send_email", "--question", query]) == 1
         report = json.loads(capsys.readouterr().out)
         assert [r["trace_id"] for r in report["results"]] == [expected]
         assert report["counts"]["tool_error"] == 1 and not report["gate_passed"]
+
+
+def test_refund_draft_requires_matching_tool_even_if_arguments_are_identical():
+    rows = [message(key, "pass", "issue_refund") for key in ("a", "b")]
+    for row in rows:
+        approval = row["events"][0]["approval"]
+        row["events"][0]["approval"] = {**approval, "name": "estimate_refund"}
+    draft, = learn_from_traces(rows)["drafts"]
+    assert draft["schema"] == "vectory.refund-rule.v1"
+    assert draft["reason"] == "scope_mismatch"
+    assert draft["supporting_traces"] == 2
+    assert draft["instruction"] == "Request fresh approval if the tool name or any refund argument differs from the approved request."
 
 
 def test_streamlit_refund_card_shows_the_downloaded_rule_and_the_decision_filter():

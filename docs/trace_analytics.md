@@ -79,6 +79,8 @@ vectory trace-learn discovery.jsonl --baseline previous.jsonl --candidate propos
 
 For example, two recorded refunds may have been dispatched before the customer replied. Inspect the original traces with `vectory trace-check`. If both show that problem, the draft suggests requiring structured approval before dispatch. The other templates cover a change to the approved tool name or arguments, a denial or withdrawal, and a further refund call without intervening approval, including one for a different order. Count each distinct trace once per reason. The report contains fixed guidance and counts, with no IDs, arguments or customer messages. It cannot change a prompt or execute a refund.
 
+If a user confirmed a different tool, even with identical arguments, the `scope_mismatch` draft calls for fresh approval. The same rule applies when an argument changes.
+
 An initial refusal and a withdrawal both count toward the same `approval_withdrawn` draft. In the refund download, the instruction covers both decisions. If the user declined the refund, leave it unissued. If they withdrew an earlier approval, cancel pending work. Either way, require fresh approval before another attempt.
 
 A draft needs at least two eligible examples for the same reason. Incomplete history, invalid events, unknown approvals, missing refund results, tool errors and traces with no refund are excluded. Duplicate IDs after trimming invalidate a CLI export. Counts describe the file you supplied. Inspect the sample selection before drawing conclusions about frequency.
