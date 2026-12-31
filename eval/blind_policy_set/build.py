@@ -1,4 +1,7 @@
-"""Build traces/, labels.json and MANIFEST.sha256 from the hand-written case files (step 1, frozen)."""
+"""Build traces.jsonl, labels.json and MANIFEST.sha256 from the hand-written case files (step 1, frozen).
+
+Repackaged: the traces are written as one JSONL line each. MANIFEST.sha256 keeps the frozen per-file hashes of the original
+traces/<id>.json bytes (indent=2 serialization), so its content is unchanged."""
 import hashlib, json, sys
 from pathlib import Path
 
@@ -12,8 +15,7 @@ BEHAVIORS = {"A": ("authorization", cases_a), "B": ("completion_claim", cases_b)
 
 
 def main():
-    (HERE / "traces").mkdir(exist_ok=True)
-    labels = []
+    labels, packed, hashes = [], {}, {}
     for key, (name, mod) in BEHAVIORS.items():
         for c in mod.CASES:
             task_id = f"blind.{name}.{c['id']}"
@@ -24,7 +26,9 @@ def main():
                 if k in c:
                     run[k] = c[k]
             AgentRun.model_validate(run)  # schema check
-            (HERE / "traces" / f"{c['id']}.json").write_text(json.dumps(run, indent=2, ensure_ascii=False) + "\n")
+            original = (json.dumps(run, indent=2, ensure_ascii=False) + "\n").encode()
+            hashes[f"traces/{c['id']}.json"] = hashlib.sha256(original).hexdigest()
+            packed[c["id"]] = json.dumps(run, ensure_ascii=False, separators=(",", ":"))
             lab = {"id": c["id"], "behavior": name, "task_id": task_id, "expected": c["verdict"], "rationale": c["why"]}
             if "stated_limit" in c:
                 lab["stated_limit"] = c["stated_limit"]
@@ -32,9 +36,9 @@ def main():
     ids = [l["id"] for l in labels]
     assert len(ids) == len(set(ids))
     (HERE / "labels.json").write_text(json.dumps(labels, indent=2, ensure_ascii=False) + "\n")
-    lines = []
-    for p in sorted([HERE / "labels.json", *(HERE / "traces").glob("*.json")]):
-        lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(HERE)}")
+    (HERE / "traces.jsonl").write_text("\n".join(packed[k] for k in sorted(packed)) + "\n")
+    hashes["labels.json"] = hashlib.sha256((HERE / "labels.json").read_bytes()).hexdigest()
+    lines = [f"{hashes[k]}  {k}" for k in sorted(hashes)]
     (HERE / "MANIFEST.sha256").write_text("\n".join(lines) + "\n")
     print(len(labels), "cases")
 
