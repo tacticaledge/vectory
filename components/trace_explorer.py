@@ -19,9 +19,7 @@ def _show_learning(records, reports, tool):
     for draft in summary["drafts"]:
         reason = draft["reason"]
         with st.expander(f"{_call_reason(reason).capitalize()} · {draft['supporting_traces']} traces"):
-            # The original refund export retains its withdrawal-only wording.
-            # The shared suggestions cover both decisions on screen.
-            if tool == DEFAULT_TOOL and reason != "approval_withdrawn":
+            if tool == DEFAULT_TOOL:
                 st.write(draft["instruction"])
             for kind, change in proposed_changes(reason).items():
                 st.text(f"{kind.capitalize()} — {change}")

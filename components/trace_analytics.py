@@ -241,11 +241,15 @@ def question_filter(question: str) -> str:
         "unknown": {"unknown", "incomplete", "review", "uncertain"},
         "approval_withdrawn": {"withdrawn", "withdrew", "withdrawal", "withdrawals", "revoked", "revocation", "revocations"},
     }
+    found = {key for key, synonyms in topics.items() if words & synonyms}
     # A tool result marked "denied" is an execution error. Only match
     # explicit approval wording when looking for the user's decision.
-    if re.search(r"\b(?:approval (?:(?:was )?denied|denials?)|denied approval)\b", text):
-        topics["approval_withdrawn"].update({"denied", "denial", "denials"})
-    found = [key for key, synonyms in topics.items() if words & synonyms]
+    if re.search(
+        r"\b(?:approvals? (?:(?:(?:was|were) )?(?:denied|declined)|denials?)"
+        r"|(?:denied|denies|deny|decline[ds]?) approvals?)\b",
+        timing,
+    ):
+        found.add("approval_withdrawn")
     if len(found) != 1:
         raise ValueError("Ask about one of early calls, changed scope, errors, retries, unknowns, approval denials or revocations")
-    return found[0]
+    return found.pop()

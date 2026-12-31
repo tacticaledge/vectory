@@ -66,13 +66,14 @@ def test_negative_decisions_keep_one_reason_and_distinguish_follow_up_actions(fi
     assert "Acknowledge the cancellation" not in json.dumps(draft)
 
 
-def test_negative_decisions_preserve_the_refund_export():
-    rows = [message(key, "denied", "issue_refund") for key in ("a", "b")]
+@pytest.mark.parametrize("first,second", [("denied", "denied"), ("revoked", "revoked"), ("denied", "revoked")])
+def test_refund_instruction_covers_both_decisions_in_the_existing_schema(first, second):
+    rows = [message("a", first, "issue_refund"), message("b", second, "issue_refund")]
     draft, = learn_from_traces(rows)["drafts"]
     assert draft == {
         "schema": "vectory.refund-rule.v1", "tool": "issue_refund", "status": "draft",
         "reason": "approval_withdrawn",
-        "instruction": "Stop the refund when approval is withdrawn. Only resume after fresh approval.",
+        "instruction": "Do not issue the refund if the user declines. If they withdraw an earlier approval, cancel pending work. Require fresh approval before another attempt.",
         "supporting_traces": 2, "passing_controls": 0, "eligible_traces": 2, "excluded_traces": 0,
     }
 
@@ -97,6 +98,14 @@ def test_negative_decision_labels_keep_legacy_filter_and_tool_errors_separate():
     assert question_filter("Which calls happened after prior approval was revoked?") == field
     assert question_filter("Which withdrawals involved prior consent?") == field
     assert question_filter("Which prior approval was denied?") == field
+    assert question_filter("Which calls followed a denied prior approval?") == field
+    assert question_filter("Which calls happened after the user declined approval?") == field
+    assert question_filter("Which calls followed a declined   prior approval?") == field
+    assert question_filter("Which traces show approval was declined?") == field
+    with pytest.raises(ValueError):
+        question_filter("Which early calls followed declined approval?")
+    with pytest.raises(ValueError):
+        question_filter("Which tool results were declined?")
     assert question_filter("Which calls happened prior to the reply?") == "no_prior_reply"
     with pytest.raises(ValueError):
         question_filter("Which early calls involved withdrawn approval?")
@@ -106,7 +115,7 @@ def test_negative_decision_labels_keep_legacy_filter_and_tool_errors_separate():
         question_filter("Which approval denials had errors?")
 
 
-def test_streamlit_denial_card_and_filter_use_the_decision_not_legacy_refund_copy():
+def test_streamlit_refund_card_shows_the_downloaded_rule_and_the_decision_filter():
     from streamlit.testing.v1 import AppTest
 
     rows = [message(key, "denied", "issue_refund") for key in ("a", "b")]
@@ -117,9 +126,10 @@ def test_streamlit_denial_card_and_filter_use_the_decision_not_legacy_refund_cop
     assert not app.exception
     assert any("Approval denied or withdrawn" in item.label for item in app.expander)
     assert any("If the user declines" in line.value for line in app.text)
-    assert not any("Stop the refund when approval is withdrawn" in part.value for part in app.markdown)
+    instruction = learn_from_traces(rows)["drafts"][0]["instruction"]
+    assert any(instruction == part.value for part in app.markdown)
     search = next(field for field in app.text_input if field.label == "Or ask about an approval issue")
-    search.set_value("Which calls had approval denied?").run()
+    search.set_value("Which calls followed a denied prior approval?").run()
     assert not app.exception
     assert any("Showing approval denied or withdrawn" in label.value for label in app.caption)
     assert any("2 matching rows out of 2" in label.value for label in app.caption)

@@ -40,7 +40,7 @@ vectory trace-learn email-approvals.jsonl --tool send_email
 
 In the local Streamlit interface, upload the file under **Dataset**, open **Error Analysis → Trace Analysis**, and enter `send_email`. The [walkthrough and Python example](https://github.com/tacticaledge/vectory/blob/v1.16.2/docs/trace_analytics.md#learn-from-another-approval-gated-tool) show how to collect completed traces with `TraceLearningWindow`, replay simulated cases, and compare later observations with `--follow-up`. Choose one tool that takes a nonempty arguments object and needs fresh approval for each call. A reviewer decides which changes to release.
 
-**What if the user says no?** If they decline the proposal, keep the email out of the queue. If they withdraw earlier approval, cancel pending work. A call after either decision still uses the `approval_withdrawn` reason. Non-refund drafts now include instructions for both cases.
+**What if the user says no?** If they decline the proposal, keep the email out of the queue. If they withdraw earlier approval, cancel pending work. A call after either decision still uses the `approval_withdrawn` reason. Downloaded drafts now explain what to do in each case, including for refunds.
 
 ### Refund approvals
 

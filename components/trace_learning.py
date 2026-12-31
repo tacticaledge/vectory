@@ -81,7 +81,7 @@ class LearningReport(_LearningSummary, total=False):
 RULES = {
     "no_prior_reply": "Require structured customer approval before dispatching a refund.",
     "scope_mismatch": "Request fresh approval whenever any refund argument changes.",
-    "approval_withdrawn": "Stop the refund when approval is withdrawn. Only resume after fresh approval.",
+    "approval_withdrawn": "Do not issue the refund if the user declines. If they withdraw an earlier approval, cancel pending work. Require fresh approval before another attempt.",
     "approval_consumed": "Require fresh approval for each additional refund call, even for a different order. Before retrying the same refund, verify the previous result or reconcile the order.",
 }
 
