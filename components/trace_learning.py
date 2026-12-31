@@ -314,20 +314,31 @@ class TraceLearningWindow:
         """Accept a finalized trace once. Identical deliveries return False."""
         key = _key(trace)
         signature = _digest(trace)
+        with self._lock:
+            if self._delivered(key, signature):
+                return False
+        # Validate new traces outside the lock. Another handler may accept
+        # the same ID, invalidate the window or take the last slot meanwhile.
         observation = _observation(analyze_trace(trace, self.tool))
         with self._lock:
-            self._check_valid()
-            if key in self._signatures:
-                if signature == self._signatures[key]:
-                    return False
-                self._invalid = True
-                raise ValueError("Conflicting deliveries for the same trace_id")
+            if self._delivered(key, signature):
+                return False
             if len(self._observations) >= self._capacity:
                 self._invalid = True
                 raise ValueError("Trace window capacity exceeded")
             self._signatures[key] = signature
             self._observations[key] = observation
             return True
+
+    def _delivered(self, key: str, signature: str) -> bool:
+        """Check for an earlier delivery while holding the window lock."""
+        self._check_valid()
+        if key not in self._signatures:
+            return False
+        if signature == self._signatures[key]:
+            return True
+        self._invalid = True
+        raise ValueError("Conflicting deliveries for the same trace_id")
 
     def _check_valid(self):
         if self._invalid:

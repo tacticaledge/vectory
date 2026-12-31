@@ -110,6 +110,28 @@ def test_exact_trace_identifiers_are_supported_in_all_learning_paths(tool):
     assert learn_from_traces(records, tool="other")["eligible_traces"] == 0
 
 
+def test_cli_preserves_significant_tool_whitespace(tmp_path, capsys):
+    tool = " send_email "
+    path = tmp_path / "delivery.jsonl"
+    path.write_text("".join(json.dumps(message(key, tool=tool)) + "\n" for key in ("a", "b")))
+    assert main(["trace-learn", str(path), "--tool", tool]) == 0
+    assert json.loads(capsys.readouterr().out)["drafts"][0]["tool"] == tool
+    assert main(["trace-learn", str(path), "--tool", tool.strip()]) == 0
+    assert json.loads(capsys.readouterr().out)["eligible_traces"] == 0
+
+
+def test_already_accepted_retries_skip_analysis_even_at_capacity(monkeypatch):
+    import components.trace_learning as learning
+
+    window = observed(message("a"), capacity=1)
+    monkeypatch.setattr(learning, "analyze_trace", lambda *_: pytest.fail("retry analyzed twice"))
+    assert window.on_trace_end(message("a")) is False
+    with pytest.raises(ValueError, match="Conflicting"):
+        window.on_trace_end(message("a", "pass"))
+    with pytest.raises(ValueError, match="invalid window"):
+        window.on_trace_end(message("a"))
+
+
 def test_watch_callback_is_idempotent_under_concurrent_retries_and_rejects_conflicts():
     window = TraceLearningWindow("send_email")
     rows = discovery()
@@ -211,7 +233,8 @@ def test_concurrent_discovery_invalidates_the_replay_decision():
         window.replay([{"trace_id": "fresh"}], baseline=simulate, candidate=simulate)
 
 
-def test_streamlit_discovers_the_bundled_email_failures_and_switches_back():
+@pytest.mark.parametrize("tool", ["send_email", " send_email "])
+def test_streamlit_discovers_the_bundled_email_failures_and_switches_back(tool):
     from io import BytesIO
     from pathlib import Path
 
@@ -220,7 +243,7 @@ def test_streamlit_discovers_the_bundled_email_failures_and_switches_back():
 
     root = Path(__file__).resolve().parents[1]
     sample = root / "data" / "trace_analytics" / "email-approvals.jsonl"
-    upload = BytesIO(sample.read_bytes())
+    upload = BytesIO(sample.read_bytes().replace(b'"send_email"', json.dumps(tool).encode()))
     upload.name = sample.name
     app = AppTest.from_file(str(next((root / "pages").glob("8_*.py"))), default_timeout=60)
     app.session_state.dataset = load_file(upload)
@@ -234,7 +257,10 @@ def test_streamlit_discovers_the_bundled_email_failures_and_switches_back():
         next(field for field in app.text_input if field.label == "Tool requiring approval").set_value(tool).run()
         assert not app.exception
 
-    select("send_email")
+    if tool != tool.strip():
+        select(tool.strip())
+        assert any("0 eligible traces" in line.value for line in app.caption)
+    select(tool)
     assert any("3 eligible traces" in line.value and "1 passing" in line.value for line in app.caption)
     assert any("No prior reply" in section.label and "2 traces" in section.label for section in app.expander)
     assert any("Pause before the call" in line.value for line in app.text)
