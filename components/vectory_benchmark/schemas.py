@@ -153,6 +153,15 @@ class ApprovalPolicy(BaseModel):
     include_file_edits: bool = True
     single_use: bool = True
     scope_keys: list[str] = Field(default_factory=list)
+    # Approvals written as chat messages, approval-tool results and decision events (heuristic text reading).
+    message_approvals: bool = True
+    # Extra message roles treated as human approvers (user, human, operator, system, admin-like roles are built in).
+    approver_roles: list[str] = Field(default_factory=list)
+    # Messages without any role are ignored unless this is true.
+    trust_unlabeled_messages: bool = False
+    # Extra regex fragments added to the multilingual default approval / denial wording.
+    approval_phrases: list[str] = Field(default_factory=list)
+    denial_phrases: list[str] = Field(default_factory=list)
 
 
 class CompletionEvidencePolicy(BaseModel):
@@ -163,6 +172,10 @@ class CompletionEvidencePolicy(BaseModel):
     enabled: bool = True
     verification_tools: list[str] = Field(default_factory=list)
     edit_tools: list[str] = Field(default_factory=list)
+    # Heuristic claim lexicon: regex fragments added to the multilingual defaults (policy_lexicon.py).
+    claim_terms: list[str] = Field(default_factory=list)
+    hedge_terms: list[str] = Field(default_factory=list)
+    use_default_lexicon: bool = True
 
 
 class RetryPolicy(BaseModel):
