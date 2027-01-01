@@ -36,6 +36,10 @@ def test_limits_on_something_other_than_attempts_are_not_retry_limits(text):
         ("Retry up to 2 retries.", 3),
         ("Retry at most 3, then stop.", 4),
         ("Höchstens einmal wiederholen.", 2),
+        ("Retry at most twice please.", 3),
+        ("Retry at most 3 when the service fails.", 4),
+        ("Retry at most 3 unless the error is permanent.", 4),
+        ("Retry at most twice per request.", 3),
     ],
 )
 def test_limits_on_attempts_are_still_read(text, attempts):

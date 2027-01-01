@@ -1264,11 +1264,22 @@ _MEASURE_AFTER = re.compile(
     r"\s*(?:(?:milli|micro)?(?:seconds?|secs?|s|minutes?|mins?|hours?|hrs?|days?|weeks?)|ms|[kmgt]i?b(?:ytes?)?|percent)\b|\s*%",
     re.IGNORECASE,
 )
-_COUNT_FOLLOWERS = {"then", "and", "or", "but", "before", "after", "in", "total", "overall", "per", "max", "maximum", "only", "at", "if"}
+# Closed-class words (conjunctions, prepositions, adverbs, politeness) that can follow a count without naming
+# what is counted: "retry at most 3 when the service fails", "retry at most twice please".
+_COUNT_FOLLOWERS = {
+    "then", "and", "or", "but", "nor", "so", "yet", "before", "after", "until", "till", "unless", "when", "whenever",
+    "while", "if", "since", "because", "as", "in", "on", "at", "by", "for", "with", "without", "during", "within", "per",
+    "each", "every", "total", "overall", "max", "maximum", "only", "more", "again", "please", "pls", "now", "today",
+    "altogether", "tops", "the", "a", "an", "this", "that", "it", "them", "is", "are", "should", "must", "will",
+}
+# Words that are themselves a count of times ("twice"), so nothing after them can be the counted thing.
+_TIMES_WORDS = {"once", "twice", "thrice", "einmal", "zweimal"}
 
 
-def _counts_something_else(sentence: str, end: int) -> bool:
+def _counts_something_else(sentence: str, start: int, end: int) -> bool:
     """True when a word right after the number names what is counted and it is not an attempt ("100 emails")."""
+    if re.search(r"(?:^|\W)(?:" + "|".join(_TIMES_WORDS) + r")\W*$", sentence[start:end], re.IGNORECASE):
+        return False
     nxt = re.match(r"\s*([^\W\d_]+)", sentence[end:])
     if not nxt:
         return False
@@ -1324,7 +1335,7 @@ def parse_retry_limit(text: str) -> int | None:
             elif (
                 not (_RETRY_VERB.search(sentence) or _ATTEMPT_WORD.search(sentence))
                 or _MEASURE_AFTER.match(sentence, match.end())
-                or _counts_something_else(sentence, match.end())
+                or _counts_something_else(sentence, match.start(), match.end())
             ):
                 continue  # "at most 2 GB", "only 1 order", "retry after sending at most 100 emails": not attempts
             else:  # no unit ("at most twice", "höchstens einmal wiederholen"): retries when the sentence says retry
