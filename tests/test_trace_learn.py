@@ -86,6 +86,7 @@ def test_rejects_overlap_duplicate_keys_and_unpaired_exports(tmp_path, capsys):
     discovery = [trace("a"), trace("b")]
     for inputs in [
         (discovery, [trace(" a ")], [trace("a")]),
+        (discovery, [trace("c")], [trace(" c ", "pass")]),
         ([trace("a"), trace(" a ")],), ([],),
         (discovery, [trace("c")]), (discovery, [trace("c")], [trace("d")]),
         ([trace("a")], [trace("c")], [trace("c")]),
