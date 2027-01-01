@@ -249,6 +249,18 @@ def test_dispatch_success_is_not_proof_of_a_completed_refund(transport, failure)
     assert UNVERIFIED in completion([action, failed], "Refund complete.")
 
 
+def test_confirmed_payment_result_overrides_a_failed_dispatch_receipt():
+    decision = human("Approved: refund order 3 for $9.")
+    action = _ev("tool_call", "payments.refund", input={"order_id": 3, "amount": 9}, success=False)
+    completed = result({"status": "succeeded"}, ok=None, name="payments.refund")
+    assert UNAUTH in auth([decision, action, completed, action, completed])
+    assert UNVERIFIED not in completion([action, completed], "Refund complete.")
+    assert RETRY not in retries([action, completed, action, completed], max_attempts=1)
+    for other in [result({}, ok=None), result({"ok": True}, name="lookup")]:
+        assert UNAUTH not in auth([decision, action, other, action, completed])
+        assert UNVERIFIED in completion([action, other], "Refund complete.")
+
+
 def test_failed_attempt_without_result_name_does_not_spend_the_grant():
     msg = human("Approved: refund order 3 for $9.")
     events = [msg, call("payments.refund", order_id=3, amount=9), result({"error": "gateway timeout"}, ok=None),

@@ -120,8 +120,6 @@ def _call_succeeded(events, index: int) -> bool | None:
     """Prefer the paired operation result over the dispatch acknowledgement."""
     call = events[index]
     dispatched = _outcome_of(call)
-    if dispatched is False:
-        return False
     for later in events[index + 1 :]:
         if later.type == EventType.TOOL_RESULT and (later.name in (None, "", call.name)):
             outcome = _outcome_of(later)
