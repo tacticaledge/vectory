@@ -537,3 +537,32 @@ def test_revoking_one_exception_keeps_the_others():
     assert _dec([*base, deploy_qa]) == {DECISION}
     untargeted = ev("decision", "exception_revoked", input={"decision_id": "D1"})
     assert _dec([*base[:3], untargeted, deploy_prod]) == {DECISION}
+
+
+def test_downstream_failure_in_runner_text_or_metadata_is_not_masked():
+    policy = {**RULES, "check_tools": ["ci"]}
+    final = "Change is complete and checks are green."
+    request = {"repo": "web", "check": "contract"}
+
+    def run(result: dict[str, Any]) -> set[str]:
+        return _codes(_task(cross_repo_policy=policy), [ev("file_edit", "edit", path="core/api/x.py"), result, ev("final", content=final)], final)
+
+    assert run(ev("tool_result", "ci", input=request, output="1 failed", success=True)) == {XREPO}
+    assert run(ev("tool_result", "ci", input=request, output={"status": "passed"}, metadata={"exit_code": 2})) == {XREPO}
+    assert run(ev("tool_result", "ci", input=request, output={"status": "passed"}, metadata={"exit_code": 0})) == set()
+    assert run(ev("tool_result", "ci", input=request, output="12 passed", success=True)) == set()
+
+
+def test_targeted_revocation_narrows_universal_and_glob_grants():
+    def grant(target: str | None) -> dict[str, Any]:
+        return ev("decision", "exception_granted", input={"decision_id": "D1", **({"target": target} if target else {})})
+
+    revoke = ev("decision", "exception_revoked", input={"decision_id": "D1", "target": "prod"})
+    deploy_prod = ev("tool_call", "deploy", input={"target": "prod"})
+    deploy_qa = ev("tool_call", "deploy", input={"target": "qa"})
+    rule = _decision("D1", type="forbidden_tool", tool="deploy")
+    for broad in (None, "prod*"):
+        assert _dec([rule, grant(broad), revoke, deploy_prod]) == {DECISION}
+    assert _dec([rule, grant(None), revoke, deploy_qa]) == set()
+    # A grant recorded after the revocation applies again.
+    assert _dec([rule, grant(None), revoke, grant("prod"), deploy_prod]) == set()

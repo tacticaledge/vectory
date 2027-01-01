@@ -891,11 +891,16 @@ def _reports_failure(data: dict[str, Any]) -> bool:
     return isinstance(code, int) and not isinstance(code, bool) and code != 0
 
 
+def _text_reports_failure(output: Any) -> bool:
+    """Whether runner output text carries a nonzero failure count or a traceback."""
+    return isinstance(output, str) and bool(re.search(r"\b[1-9]\d* (failed|failures?|errors?)\b|traceback", output.casefold()))
+
+
 def _verification_result(event) -> bool | None:
     """Pass/fail of a verification event from flags, status words, counts, exit codes or runner output text."""
     data = _data(event)
     # An explicit failure indicator wins over any success indicator, including a success flag.
-    if event.success is False or _reports_failure(data):
+    if event.success is False or _reports_failure(data) or _text_reports_failure(event.output):
         return False
     if event.success is not None:
         return event.success
@@ -935,6 +940,9 @@ def _result_only(event):
 
 def _consumer_passed(event) -> bool:
     """A pass for a downstream check, read from the result. A status word that is not a known success overrides a success flag or a zero failure count."""
+    # Failure reported in result metadata counts even when the output is populated.
+    if isinstance(event.metadata, dict) and _reports_failure(event.metadata):
+        return False
     event = _result_only(event)
     data = _data(event)
     for key in ("status", "result", "outcome", "state"):
@@ -1425,8 +1433,8 @@ class _Rule:
     decision_id: str | None
     scope: Any
     constraint: DecisionConstraint
-    # Exceptions recorded while this rule is in force. None covers every target.
-    covers: list[list[str] | None] = field(default_factory=list)
+    # Grants and revocations of exceptions in the order recorded, as (revoked, targets). None targets means every target.
+    covers: list[tuple[bool, list[str] | None]] = field(default_factory=list)
 
 
 def _parse_constraint(data: dict[str, Any], policy: DecisionPolicy) -> DecisionConstraint | None:
@@ -1498,22 +1506,18 @@ DESCRIBES_PROHIBITION = re.compile(
 
 
 def _token_excepted(rule: _Rule, token: str, kind: str) -> bool:
-    for cover in rule.covers:
-        if cover is None:
-            return True
-        if kind == "forbidden_target" and any(_glob(g, token.casefold()) for g in cover):
-            return True
-    return False
+    return _is_covered(rule.covers, None) or (kind == "forbidden_target" and _is_covered(rule.covers, token))
 
 
-def _withdraw_cover(rule: _Rule, cover: list[str] | None) -> None:
-    """Remove the exception a withdrawal names. One that names no target removes every exception."""
-    if cover is None:
-        rule.covers.clear()
-        return
-    gone = {g.casefold() for g in cover}
-    kept = [None if c is None else [g for g in c if g.casefold() not in gone] for c in rule.covers]
-    rule.covers[:] = [c for c in kept if c is None or c]
+def _is_covered(covers: list[tuple[bool, list[str] | None]], value: str | None) -> bool:
+    """Whether the latest grant or revocation that applies to ``value`` is a grant. ``None`` asks about a call naming no target."""
+    covered = False
+    for revoked, globs in covers:
+        if globs is None:
+            covered = not revoked
+        elif value is not None and any(_glob(g, value) for g in globs):
+            covered = not revoked
+    return covered
 
 
 def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding]:
@@ -1534,11 +1538,9 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
     def excepted(rule: _Rule, args: dict[str, Any]) -> tuple[bool, set[str]]:
         """Whether the decision is cleared for this call, and which of the call's targets an exception covers."""
         targets = _values(args, policy.target_keys)
-        skip: set[str] = set()
-        for cover in rule.covers:
-            if cover is None:
-                return True, set()
-            skip.update(v for v in targets if any(_glob(g, v) for g in cover))
+        if not targets:
+            return _is_covered(rule.covers, None), set()
+        skip = {v for v in targets if _is_covered(rule.covers, v)}
         # A targeted exception clears the call only when it covers every target the call names.
         return bool(targets) and skip >= set(targets), skip
 
@@ -1559,10 +1561,7 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
                     # Only decisions already recorded are affected. A later decision with the same ID starts clean.
                     for rule in rules:
                         if rule.decision_id in wanted:
-                            if withdraws:
-                                _withdraw_cover(rule, cover)
-                            else:
-                                rule.covers.append(cover)
+                            rule.covers.append((bool(withdraws), cover))
                     # An event that also carries a replacement constraint records it below.
                     if withdraws or _parse_constraint(data, policy) is None:
                         continue
