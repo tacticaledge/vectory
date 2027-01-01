@@ -908,18 +908,17 @@ def _verification_result(event) -> bool | None:
 
 
 def _result_only(event):
-    """The event with its result fields taking precedence: ``output`` over ``metadata`` over ``input``.
+    """The event as its result reports it. The first populated layer wins: ``output``, then ``metadata``, then ``input``.
 
-    A request field such as an input ``status`` can still describe an event that reports nothing else, but it never
-    overrides what the output says.
+    Request fields in a lower layer never mask what a higher layer says, whether the output is a dict or plain text.
+    Layers are not mixed key by key, so an input ``status`` cannot hide an output failure count.
     """
-    if event.output is not None and not isinstance(event.output, dict):
-        return event
-    merged: dict[str, Any] = {}
-    for part in (event.input, event.metadata, event.output):
-        if isinstance(part, dict):
-            merged.update(part)
-    return event.model_copy(update={"input": None, "metadata": {}, "output": merged})
+    out = event.output
+    if (isinstance(out, dict) and out) or (isinstance(out, str) and out.strip()):
+        return event.model_copy(update={"input": None, "metadata": {}})
+    if event.metadata:
+        return event.model_copy(update={"input": None})
+    return event
 
 
 def _consumer_passed(event) -> bool:
@@ -1532,7 +1531,7 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
             if name and _matches_any(supersede, name):
                 withdraws = not custom_supersede and re.search(WITHDRAWS_EXCEPTION, name, re.IGNORECASE)
                 if custom_supersede or withdraws or not re.search(NOT_A_GRANT, name, re.IGNORECASE):
-                    ids = data.get("decision_id") or data.get("supersedes") or data.get("id")
+                    ids = data.get("supersedes") or data.get("decision_id") or data.get("id")
                     cover = _values(data, policy.target_keys) or None
                     wanted = {str(d) for d in (ids if isinstance(ids, (list, tuple)) else [ids]) if d is not None}
                     # Only decisions already recorded are affected. A later decision with the same ID starts clean.
@@ -1542,7 +1541,9 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
                                 rule.covers.clear()
                             else:
                                 rule.covers.append(cover)
-                    continue
+                    # An event that also carries a replacement constraint records it below.
+                    if withdraws or _parse_constraint(data, policy) is None:
+                        continue
             if not policy.record_events or _matches_any(policy.record_events, name):
                 constraint = _parse_constraint(data, policy)
                 if constraint is not None:
@@ -1612,6 +1613,9 @@ DEFAULT_ADVERSE = (
 )
 
 
+STATUS_KEYS = {"status", "result", "outcome", "state", "ok", "success", "passed_all", "exit_code"}
+
+
 def _evidence_texts(event, keys: list[str]) -> list[str]:
     data = _data(event)
     texts: list[str] = [event.content] if event.content else []
@@ -1631,17 +1635,27 @@ def _leaf_texts(value: Any) -> list[str]:
     if value is None or isinstance(value, bool):
         return []
     if isinstance(value, dict):
-        return [t for v in value.values() for t in _leaf_texts(v)]
+        # A status field reports that a call ran. It is not a finding, so it carries no evidence text.
+        return [t for k, v in value.items() if str(k).casefold() not in STATUS_KEYS for t in _leaf_texts(v)]
     if isinstance(value, (list, tuple)):
         return [t for v in value for t in _leaf_texts(v)]
     return [str(value)]
 
 
 def _failed_record(event) -> bool:
+    """A result that reports failure by flag, error, status word, failure count or nonzero exit code."""
     if event.success is False:
         return True
     out = event.output if isinstance(event.output, dict) else {}
-    if "error" in out and out["error"]:
+    if out.get("error"):
+        return True
+    if any(out.get(k) is False for k in ("ok", "success", "passed_all")):
+        return True
+    code = out.get("exit_code")
+    if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+        return True
+    failed = out.get("failed")
+    if isinstance(failed, (int, float)) and not isinstance(failed, bool) and failed > 0:
         return True
     return any(str(out.get(k, "")).casefold().replace(" ", "_") in FAILURE_WORDS for k in ("status", "result", "outcome", "state"))
 

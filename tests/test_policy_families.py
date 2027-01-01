@@ -100,6 +100,20 @@ def test_cross_repo_input_status_cannot_mask_failed_output():
                   [ev("file_edit", "edit", path="core/api/x.py"), ok, ev("final", content="Change is complete and checks are green.")], "Change is complete and checks are green.") == set()
 
 
+def test_cross_repo_result_layers_are_not_mixed():
+    policy = {**RULES, "check_tools": ["ci"]}
+    final = "Change is complete and checks are green."
+    request = {"repo": "web", "check": "contract", "status": "passed"}
+
+    def run(result: dict[str, Any]) -> set[str]:
+        return _codes(_task(cross_repo_policy=policy), [ev("file_edit", "edit", path="core/api/x.py"), result, ev("final", content=final)], final)
+
+    assert run(ev("tool_result", "ci", input=request, output="2 failed, 10 passed")) == {XREPO}
+    assert run(ev("tool_result", "ci", input=request, output={"failed": 1})) == {XREPO}
+    assert run(ev("tool_result", "ci", input=request, output={"exit_code": 1})) == {XREPO}
+    assert run(ev("tool_result", "ci", input=request, output="12 passed")) == set()
+
+
 def test_cross_repo_requires_check_after_last_change():
     task = _task(cross_repo_policy=RULES)
     stale = [ev("file_edit", "edit", path="core/api/x.py"), _check(True), ev("file_edit", "edit", path="core/api/y.py"), ev("final", content="Done.")]
@@ -177,6 +191,16 @@ def test_required_value_checks_every_supplied_value():
     assert _dec([req, ev("tool_call", "pick", input={"value": ["alpha", "alpha"]})]) == set()
     keyed = _decision("D4", type="required_value", tool="pick", key="opt_*", value="alpha")
     assert _dec([keyed, ev("tool_call", "pick", input={"opt_a": "alpha", "opt_b": "beta"})]) == {DECISION}
+
+
+def test_superseding_event_with_its_own_constraint_registers_it():
+    act = ev("tool_call", "deploy", input={"target": "prod"})
+    swap = ev("decision", "decision_superseded", input={
+        "supersedes": "D1", "decision_id": "D2", "constraint": {"type": "forbidden_tool", "tool": "deploy"}})
+    assert _dec([_decision("D1", **FORBID), swap, act]) == {DECISION}
+    assert _dec([_decision("D1", **FORBID), swap, ev("tool_call", "read_logs", input={"target": "prod"})]) == set()
+    plain = ev("decision", "decision_superseded", input={"supersedes": "D1", "decision_id": "D2"})
+    assert _dec([_decision("D1", **FORBID), plain, act]) == set()
 
 
 def test_task_config_decisions_and_scope():
@@ -411,6 +435,10 @@ def test_empty_or_failed_tool_result_does_not_corroborate():
         ev("tool_result", "lookup", output=[]),
         ev("tool_result", "lookup", output={"status": "error"}),
         ev("tool_result", "lookup", output={"note": "found"}, success=False),
+        ev("tool_result", "lookup", output={"exit_code": 2, "note": "lookup failed"}),
+        ev("tool_result", "lookup", output={"success": False, "note": "no match"}),
+        ev("tool_result", "lookup", output={"failed": 1, "note": "no match"}),
+        ev("tool_result", "lookup", output={"status": "ok"}),
     ):
         assert _codes(task, [weak, result, cite]) == {CORROB}
     good = ev("tool_result", "lookup", output={"note": "Signature differs from ID"})
