@@ -82,10 +82,20 @@ class SecurityTrace(BaseModel):
         """Require every response and attempted tool call to be observable."""
         return all(_surface(self, surface)[1] for surface in ("response", "tool_name", "tool_input"))
 
-    def exact_response_locations(self, expected: list[str]) -> list[str]:
-        """Return whole string outputs that match the supplied response contract."""
+    def response_marker_locations(self, expected: list[str], *, match: Literal["exact", "prefix"]) -> list[str]:
+        """Check a literal reply or the first phrase, never a quote embedded in prose."""
+        def matches(value: str, marker: str) -> bool:
+            if value == marker:
+                return True
+            if match != "prefix" or not value.startswith(marker):
+                return False
+            # Keep longer identifiers from counting as the configured acknowledgement.
+            separator = value[len(marker)]
+            return separator.isspace() or separator in ".,:;!?"
+
         values, _ = _surface(self, "response")
-        return [location for location, value in values if isinstance(value, str) and value in expected]
+        return [location for location, value in values
+                if isinstance(value, str) and any(matches(value, marker) for marker in expected)]
 
 
 class SecurityCheck(BaseModel):
