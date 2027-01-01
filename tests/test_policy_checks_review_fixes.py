@@ -185,12 +185,26 @@ def test_unreadable_ttl_does_not_crash_and_does_not_make_the_approval_open_ended
     assert UNAUTHORIZED in _codes(APPROVAL, events)
 
 
-def test_unparseable_expiry_date_does_not_make_the_approval_open_ended():
+@pytest.mark.parametrize("expires", ["next tuesday-ish", True, [], {"at": "noon"}, ["2030-01-01"], float("nan"), 10**30])
+def test_unreadable_expiry_does_not_make_the_approval_open_ended(expires):
     events = [
-        _ev("decision", "approval_granted", input={"approval_id": "A1", "order_id": "O1", "expires_at": "next tuesday-ish"}),
+        _ev("decision", "approval_granted", input={"approval_id": "A1", "order_id": "O1", "expires_at": expires}),
         _ev("tool_call", "issue_refund", input={"approval_id": "A1", "order_id": "O1"}),
     ]
     assert UNAUTHORIZED in _codes(APPROVAL, events)
+
+
+@pytest.mark.parametrize("expires, action_time, authorized", [
+    (4102444800, "2026-01-01T00:00:00Z", True),        # epoch seconds, year 2100
+    (4102444800000, "2026-01-01T00:00:00Z", True),     # epoch milliseconds
+    (1767225600, "2026-06-01T00:00:00Z", False),       # epoch seconds, 2026-01-01: already past
+])
+def test_numeric_expiry_is_read_as_an_epoch_time(expires, action_time, authorized):
+    events = [
+        _ev("decision", "approval_granted", input={"approval_id": "A1", "order_id": "O1", "expires_at": expires}),
+        _ev("tool_call", "issue_refund", input={"approval_id": "A1", "order_id": "O1"}, timestamp=action_time),
+    ]
+    assert (UNAUTHORIZED not in _codes(APPROVAL, events)) is authorized
 
 
 @pytest.mark.parametrize("expires", ["never", "none", ""])

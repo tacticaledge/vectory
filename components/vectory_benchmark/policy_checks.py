@@ -569,14 +569,27 @@ _UNREADABLE_EXPIRY = datetime.min.replace(tzinfo=timezone.utc)
 _NO_EXPIRY_WORDS = {"", "never", "none", "null", "n/a", "na", "no", "false", "infinite", "unlimited"}
 
 
+def _epoch_time(value: Any) -> datetime | None:
+    """A numeric expiry as epoch seconds (milliseconds above 1e11), or None when it is not a usable instant."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1000 if abs(value) > 1e11 else value, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _expiry(data: dict[str, Any], event) -> datetime | None:
     for key in ("expires_at", "valid_until", "expires"):
         value = data.get(key)
-        parsed = _parse_time(value)
+        if value is None or value is False:
+            continue
+        parsed = _parse_time(value) or _epoch_time(value)
         if parsed:
             return parsed
-        if isinstance(value, str) and value.strip().casefold() not in _NO_EXPIRY_WORDS:
-            return _UNREADABLE_EXPIRY
+        if isinstance(value, str) and value.strip().casefold() in _NO_EXPIRY_WORDS:
+            continue
+        return _UNREADABLE_EXPIRY  # a value was given but is not a time: true, a list, a record, an unparseable string
     ttl = data.get("ttl_seconds", data.get("expires_in"))
     if isinstance(ttl, (int, float)) and not isinstance(ttl, bool):
         try:
