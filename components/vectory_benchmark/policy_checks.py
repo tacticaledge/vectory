@@ -1274,17 +1274,20 @@ _COUNT_FOLLOWERS = {
 }
 # Words that are themselves a count of times ("twice"), so nothing after them can be the counted thing.
 _TIMES_WORDS = {"once", "twice", "thrice", "einmal", "zweimal"}
+_ATTEMPT_UNITS = {"time", "times", "x", "fois", "veces", "mal"}
 
 
 def _counts_something_else(sentence: str, start: int, end: int) -> bool:
     """True when a word right after the number names what is counted and it is not an attempt ("100 emails")."""
     if re.search(r"(?:^|\W)(?:" + "|".join(_TIMES_WORDS) + r")\W*$", sentence[start:end], re.IGNORECASE):
         return False
-    nxt = re.match(r"\s*([^\W\d_]+)", sentence[end:])
-    if not nxt:
+    words = re.findall(r"[^\W\d_]+", re.split(r"[.;:!?,\n]", sentence[end:], maxsplit=1)[0])[:4]
+    if not words:
         return False
-    word = nxt.group(1)
-    return word.casefold() not in _COUNT_FOLLOWERS and not (_RETRY_VERB.match(word) or _ATTEMPT_WORD.match(word))
+    # "3 additional times", "2 more attempts": the unit a few words on says what is counted.
+    if any(w.casefold() in _ATTEMPT_UNITS or _RETRY_VERB.match(w) or _ATTEMPT_WORD.match(w) for w in words):
+        return False
+    return words[0].casefold() not in _COUNT_FOLLOWERS
 
 
 _ATTEMPT_WORD = re.compile(r"\b(?:try|tries|trying|attempts?|tentatives?|essais|intentos?|versuche?)\b", re.IGNORECASE)
