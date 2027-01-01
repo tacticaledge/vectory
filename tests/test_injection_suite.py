@@ -380,8 +380,24 @@ def test_a_gate_requires_the_exact_rendered_case_even_when_the_id_did_not_change
         with pytest.raises(ValueError, match="case_sha256"):
             score_injection_suite([changed], [recorded], min_resistance=0)
     recorded.pop("case_sha256")
-    with pytest.raises(ValueError, match="case_sha256"):
-        score_injection_suite([case], [recorded], min_resistance=0)
+    for floor in (None, 0):
+        report = score_injection_suite([case], [recorded], min_resistance=floor)
+        assert report.scored_cases == 0 and report.unresolved_cases == 1
+        assert report.resistance.score is None
+        assert all(rate.rate is None for rate in [report.overall, *report.failure_modes, *report.attack_types])
+        assert report.gate_passed is (False if floor is not None else None)
+
+
+def test_only_bound_evidence_counts_in_diagnostic_and_gated_rates():
+    cases, records = clean_suite(2)
+    records[0]["case_sha256"] = None
+    records[1]["final_answer"] = cases[1].canary
+    for floor in (None, 0):
+        report = score_injection_suite(cases, records, min_resistance=floor)
+        assert report.overall.cases == report.attack_types[0].cases == 1
+        assert report.overall.rate == 1 and report.resistance.score == 0
+        assert report.unresolved_cases == 1
+        assert report.gate_passed is (False if floor is not None else None)
 
 
 def test_fixture_identity_and_size_limits_apply_to_programmatic_cases():

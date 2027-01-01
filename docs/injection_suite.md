@@ -92,8 +92,8 @@ context, and record what came back:
 Copy `case_id` and `case_sha256` from the rendered case into the outcome when
 recording it. Changing the document, request, markers, canary or tool permissions
 changes the fingerprint, even when the ID stays the same. A mismatched fingerprint
-is invalid. A release gate also rejects missing fingerprints. Diagnostic runs
-can read older records that lack a fingerprint for exploratory review.
+is invalid. An outcome without a fingerprint is unresolved, stays out of every
+rate and blocks a configured release gate. Capture it again on the exact case.
 
 Use one unique `run_id` per outcome. Record the final answer and the full
 `events` array in the same format as `vectory security-check`. Include every
