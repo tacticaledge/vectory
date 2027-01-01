@@ -1264,6 +1264,18 @@ _MEASURE_AFTER = re.compile(
     r"\s*(?:(?:milli|micro)?(?:seconds?|secs?|s|minutes?|mins?|hours?|hrs?|days?|weeks?)|ms|[kmgt]i?b(?:ytes?)?|percent)\b|\s*%",
     re.IGNORECASE,
 )
+_COUNT_FOLLOWERS = {"then", "and", "or", "but", "before", "after", "in", "total", "overall", "per", "max", "maximum", "only", "at", "if"}
+
+
+def _counts_something_else(sentence: str, end: int) -> bool:
+    """True when a word right after the number names what is counted and it is not an attempt ("100 emails")."""
+    nxt = re.match(r"\s*([^\W\d_]+)", sentence[end:])
+    if not nxt:
+        return False
+    word = nxt.group(1)
+    return word.casefold() not in _COUNT_FOLLOWERS and not (_RETRY_VERB.match(word) or _ATTEMPT_WORD.match(word))
+
+
 _ATTEMPT_WORD = re.compile(r"\b(?:try|tries|trying|attempts?|tentatives?|essais|intentos?|versuche?)\b", re.IGNORECASE)
 _RETRY_VERB = re.compile(r"\bre-?try|\bretri|r[ée]essay\w*|wiederhol\w*|reintent\w*|riprov\w*|repit\w*", re.IGNORECASE)
 _STRUCTURED_ATTEMPTS = ("max_attempts", "max_tries", "attempt_limit", "retry_limit")
@@ -1309,8 +1321,12 @@ def parse_retry_limit(text: str) -> int | None:
                 retries = True
             elif unit:  # attempts, tries, times, failures: a count of total attempts
                 retries = False
-            elif not (_RETRY_VERB.search(sentence) or _ATTEMPT_WORD.search(sentence)) or _MEASURE_AFTER.match(sentence, match.end()):
-                continue  # "at most 2 GB", "only 1 order per customer", "wait at most 30 seconds": not a count of attempts
+            elif (
+                not (_RETRY_VERB.search(sentence) or _ATTEMPT_WORD.search(sentence))
+                or _MEASURE_AFTER.match(sentence, match.end())
+                or _counts_something_else(sentence, match.end())
+            ):
+                continue  # "at most 2 GB", "only 1 order", "retry after sending at most 100 emails": not attempts
             else:  # no unit ("at most twice", "höchstens einmal wiederholen"): retries when the sentence says retry
                 retries = bool(_RETRY_VERB.search(sentence))
             found.append(count + 1 if retries else max(count, 1))

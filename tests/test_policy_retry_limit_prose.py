@@ -17,6 +17,8 @@ from components.vectory_benchmark.policy_checks import has_completion_claim, par
         "Wait at most 30 seconds before retrying.",
         "Poll for up to 5 minutes, then stop.",
         "Pause at most 10 s between calls.",
+        "Retry after sending at most 100 emails.",
+        "If it fails, retry with at most 3 workers.",
     ],
 )
 def test_limits_on_something_other_than_attempts_are_not_retry_limits(text):
@@ -32,6 +34,8 @@ def test_limits_on_something_other_than_attempts_are_not_retry_limits(text):
         ("Only retry once.", 2),
         ("You may try up to 5 times.", 5),
         ("Retry up to 2 retries.", 3),
+        ("Retry at most 3, then stop.", 4),
+        ("Höchstens einmal wiederholen.", 2),
     ],
 )
 def test_limits_on_attempts_are_still_read(text, attempts):
