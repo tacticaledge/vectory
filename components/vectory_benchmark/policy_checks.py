@@ -1260,6 +1260,11 @@ _RETRY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"\b(?:try|retry)\s+(?:it\s+)?" + _NUM + r"\s+more\b|\b" + _NUM + r"\s+more\s+(?:attempts?|tries|try)\b|\bre-?try\s+(?:it\s+)?(?:only\s+)?" + _NUM + r"\b|\b(?:try|retry)\s+again\s+(?:only\s+)?" + _NUM + r"\b|\b(?:a\s+)?single\s+retry\b|\b" + _NUM + r"\s+" + _UNIT_RETRIES, "retries"),
     )
 )
+_MEASURE_AFTER = re.compile(
+    r"\s*(?:(?:milli|micro)?(?:seconds?|secs?|s|minutes?|mins?|hours?|hrs?|days?|weeks?)|ms|[kmgt]i?b(?:ytes?)?|percent)\b|\s*%",
+    re.IGNORECASE,
+)
+_ATTEMPT_WORD = re.compile(r"\b(?:try|tries|trying|attempts?|tentatives?|essais|intentos?|versuche?)\b", re.IGNORECASE)
 _RETRY_VERB = re.compile(r"\bre-?try|\bretri|r[ée]essay\w*|wiederhol\w*|reintent\w*|riprov\w*|repit\w*", re.IGNORECASE)
 _STRUCTURED_ATTEMPTS = ("max_attempts", "max_tries", "attempt_limit", "retry_limit")
 _STRUCTURED_RETRIES = ("max_retries", "retries_allowed", "retry_max")
@@ -1304,6 +1309,8 @@ def parse_retry_limit(text: str) -> int | None:
                 retries = True
             elif unit:  # attempts, tries, times, failures: a count of total attempts
                 retries = False
+            elif not (_RETRY_VERB.search(sentence) or _ATTEMPT_WORD.search(sentence)) or _MEASURE_AFTER.match(sentence, match.end()):
+                continue  # "at most 2 GB", "only 1 order per customer", "wait at most 30 seconds": not a count of attempts
             else:  # no unit ("at most twice", "höchstens einmal wiederholen"): retries when the sentence says retry
                 retries = bool(_RETRY_VERB.search(sentence))
             found.append(count + 1 if retries else max(count, 1))
