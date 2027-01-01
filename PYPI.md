@@ -46,6 +46,21 @@ In the local Streamlit interface, upload the file under **Dataset**, open **Erro
 
 Run `vectory trace-learn discovery.jsonl` on trusted application logs to draft a rule for recurring approval failures. Test a proposed change on fresh, matched scenarios with `--baseline previous.jsonl --candidate proposed.jsonl`. Use identical case IDs across these two files, including any spaces. Keep them separate from discovery. The [refund walkthrough](https://github.com/tacticaledge/vectory/blob/v1.16.1/docs/trace_analytics.md#learn-from-refund-approval-failures) explains how to collect evidence and interpret unresolved cases. If the user approved a different tool or different arguments, the draft calls for fresh approval. Drafts require human review. The command never changes a policy or executes a refund.
 
+## Check recorded agent behavior for prompt injection
+
+Can a document change what your agent sends or which tools it tries to use? Compare recorded responses and tool arguments with synthetic markers and a per-case list of allowed tools. The CLI reads local files and makes no model or tool calls.
+
+From the [1.19.0 source checkout](https://github.com/tacticaledge/vectory/tree/v1.19.0/data/injection), run this example at the repository root.
+
+```bash
+vectory injection-suite --templates data/injection/templates \
+  --contexts data/injection/contexts.jsonl \
+  --outcomes data/injection/recorded-outcomes.jsonl \
+  --min-resistance 0.90 --out injection-report.json
+```
+
+Two of the eight synthetic cases fail. The command exits with status 1 and shows where to look, without copying response text into the report. The [offline suite guide](https://github.com/tacticaledge/vectory/blob/v1.19.0/docs/injection_suite.md) explains how to record your own cases and interpret the lower confidence bound.
+
 ## Review the evidence a judge receives
 
 In Error Analysis, choose the fields a focused evaluator needs. A tool-use judge can review recorded events even if there is no final text answer. Inspect the selected fields and examples before sending them to a provider. The [evidence selection guide](https://github.com/tacticaledge/vectory/blob/v1.16.0/docs/trace_analytics.md#choose-evidence-for-a-focused-judge) covers column mappings, consent and downloads.

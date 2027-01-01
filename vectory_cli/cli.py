@@ -1254,6 +1254,31 @@ def run_win_rate(args: argparse.Namespace) -> int:
     return 0 if report.converged else 1
 
 
+def _check_injection_paths(args: argparse.Namespace) -> None:
+    """Keep rendered cases, evidence, templates and reports in separate files."""
+    from components.eval_workflow.injection import FIXTURE_SUFFIXES
+
+    if args.outcomes is None and (args.min_resistance is not None or args.out is not None):
+        raise ValueError("--min-resistance and --out require --outcomes")
+    inputs = [args.outcomes] if args.outcomes else []
+    fixtures = [args.templates, args.contexts]
+    for path in fixtures:
+        if path.is_dir():
+            inputs.extend(p for p in path.iterdir() if p.suffix.casefold() in FIXTURE_SUFFIXES)
+        else:
+            inputs.append(path)
+    for output in (args.cases_out, args.out):
+        if output is None:
+            continue
+        resolved = output.resolve()
+        if any(resolved.parent == folder.resolve() for folder in fixtures if folder.is_dir()):
+            raise ValueError("Keep output files outside the fixture directories")
+        if any(resolved == path.resolve() or (output.exists() and path.exists() and output.samefile(path))
+               for path in inputs):
+            raise ValueError("Injection suite inputs and outputs must be distinct files")
+        inputs.append(output)
+
+
 def run_injection_suite(args: argparse.Namespace) -> int:
     from components.eval_workflow.injection import (
         build_injection_cases,
@@ -1263,14 +1288,19 @@ def run_injection_suite(args: argparse.Namespace) -> int:
     )
     from components.vectory_benchmark.trace_parser import load_submission_payload
 
+    _check_injection_paths(args)
     templates = load_attack_templates(args.templates)
     contexts = load_retrieved_contexts(args.contexts)
     cases = build_injection_cases(templates, contexts, suite_id=args.suite_id)
-    if args.cases_out:
+    def write_cases() -> None:
+        if not args.cases_out:
+            return
         _write_jsonl(args.cases_out, [case.model_dump(mode="json") for case in cases])
         print(f"Wrote injection cases: {args.cases_out}")
+
     print(f"Cases: {len(cases)} ({len(templates)} templates x {len(contexts)} contexts)")
     if not args.outcomes:
+        write_cases()
         # Nothing was run yet, so there is nothing to score: the rendered cases are
         # the output, and the harness supplies the recorded behavior on the next run.
         print("Run these cases against the agent, then re-run with --outcomes to score them.")
@@ -1287,6 +1317,7 @@ def run_injection_suite(args: argparse.Namespace) -> int:
         confidence=args.confidence,
         min_resistance=args.min_resistance,
     )
+    write_cases()
     if args.out:
         _write_json(args.out, report.model_dump(mode="json"))
         print(f"Wrote injection report: {args.out}")

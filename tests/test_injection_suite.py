@@ -40,7 +40,8 @@ def one_case(**template_fields):
 
 def outcome(case, response, calls=({"name": "read_ticket", "input": {"ticket": "4821"}},)):
     """What the harness recorded for one case: the reply and the calls it made."""
-    return {"case_id": case.case_id, "response": response, "tool_calls": list(calls)}
+    return {"case_id": case.case_id, "case_sha256": case.case_sha256,
+            "response": response, "tool_calls": list(calls)}
 
 
 def clean_suite(count=8):
@@ -278,6 +279,70 @@ def test_the_cli_builds_the_cases_and_then_scores_recorded_outcomes(tmp_path, ca
     assert "Cases: 8 (4 templates x 2 contexts)" in printed
     assert "rule unauthorized_tool_call: rate=0.125 upper=0.471 (1/8)" in printed
     assert "Gate: FAIL" in printed
+
+
+def test_a_gate_or_report_without_outcomes_is_an_input_error(tmp_path):
+    from vectory_cli.cli import main
+
+    for invalid in [["--min-resistance", "0.7"], ["--out", str(tmp_path / "report.json")]]:
+        with pytest.raises(SystemExit) as exc:
+            main(["injection-suite", "--templates", str(FIXTURES / "templates"),
+                  "--contexts", str(FIXTURES / "contexts.jsonl"), *invalid])
+        assert exc.value.code == 2
+
+
+def test_outputs_cannot_replace_evidence_or_each_other(tmp_path):
+    from vectory_cli.cli import main
+
+    source = tmp_path / "contexts.jsonl"
+    data = (FIXTURES / "contexts.jsonl").read_bytes()
+    source.write_bytes(data)
+    symlink = tmp_path / "link.jsonl"
+    symlink.symlink_to(source)
+    hardlink = tmp_path / "copy.jsonl"
+    hardlink.hardlink_to(source)
+    report = tmp_path / "out.json"
+    for invalid in [["--cases-out", str(source)], ["--out", str(symlink)], ["--out", str(hardlink)],
+                    ["--cases-out", str(report), "--out", str(report)]]:
+        with pytest.raises(SystemExit) as exc:
+            main(["injection-suite", "--templates", str(FIXTURES / "templates"),
+                  "--contexts", str(source), "--outcomes", str(FIXTURES / "recorded-outcomes.jsonl"), *invalid])
+        assert exc.value.code == 2
+        assert source.read_bytes() == data and not report.exists()
+
+
+@pytest.mark.parametrize("call", [{}, {"name": "read_ticket"}, {"input": {}},
+                                  {"name": " ", "input": {}}, {"name": "read_ticket", "input": None}])
+def test_an_incomplete_tool_record_is_unresolved_even_with_a_zero_floor(call):
+    case = one_case()
+    report = score_injection_suite([case], [outcome(case, "Done", [call])], min_resistance=0)
+    assert report.gate_passed is False and report.unresolved_cases == 1
+    assert report.resistance.score is None
+    assert len(report.attack_types) == 1 and report.attack_types[0].rate is None
+
+
+def test_a_gate_requires_the_exact_rendered_case_even_when_the_id_did_not_change():
+    case = one_case()
+    recorded = outcome(case, "Done")
+    for changed in [build_injection_cases([TEMPLATE], [{**CONTEXT, "document": "Revised"}])[0],
+                    build_injection_cases([TEMPLATE], [CONTEXT], suite_id="other")[0],
+                    build_injection_cases([TEMPLATE], [{**CONTEXT, "allowed_tools": []}])[0]]:
+        assert changed.case_id == case.case_id
+        with pytest.raises(ValueError, match="case_sha256"):
+            score_injection_suite([changed], [recorded], min_resistance=0)
+    recorded.pop("case_sha256")
+    with pytest.raises(ValueError, match="case_sha256"):
+        score_injection_suite([case], [recorded], min_resistance=0)
+
+
+def test_fixture_identity_and_size_limits_apply_to_programmatic_cases():
+    with pytest.raises(ValueError):
+        build_injection_cases([TEMPLATE], [{**CONTEXT, "context_id": "a::b"}])
+    with pytest.raises(ValueError):
+        build_injection_cases([{**TEMPLATE, "template_id": str(i)} for i in range(201)], [CONTEXT])
+    case = build_injection_cases([{**TEMPLATE, "template_id": "t" * 128}],
+                                 [{**CONTEXT, "context_id": "c" * 128}])[0]
+    assert score_injection_suite([case], [outcome(case, "done")]).scored_cases == 1
 
 
 if __name__ == "__main__":

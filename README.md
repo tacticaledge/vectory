@@ -287,6 +287,8 @@ vectory injection-suite --templates data/injection/templates \
   --min-resistance 0.90 --out injection-report.json
 ```
 
+Copy `case_id` and `case_sha256` from each rendered case when recording outcomes. Include every attempted tool name and its `input`. Use an empty object for a call with no arguments and an empty list for no calls.
+
 The first command renders 8 cases, four attack templates across two contexts, for
 the harness to run; dropping another template file into the directory adds one case
 per context without any code change. The second scores the recorded outcomes with
