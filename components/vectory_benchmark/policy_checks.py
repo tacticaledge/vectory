@@ -1260,6 +1260,44 @@ _RETRY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"\b(?:try|retry)\s+(?:it\s+)?" + _NUM + r"\s+more\b|\b" + _NUM + r"\s+more\s+(?:attempts?|tries|try)\b|\bre-?try\s+(?:it\s+)?(?:only\s+)?" + _NUM + r"\b|\b(?:try|retry)\s+again\s+(?:only\s+)?" + _NUM + r"\b|\b(?:a\s+)?single\s+retry\b|\b" + _NUM + r"\s+" + _UNIT_RETRIES, "retries"),
     )
 )
+_MEASURE_AFTER = re.compile(
+    r"\s*(?:(?:milli|micro)?(?:seconds?|secs?|s|minutes?|mins?|hours?|hrs?|days?|weeks?)|ms|[kmgt]i?b(?:ytes?)?|percent)\b|\s*%",
+    re.IGNORECASE,
+)
+# Closed-class words (conjunctions, prepositions, adverbs, politeness) that can follow a count without naming
+# what is counted: "retry at most 3 when the service fails", "retry at most twice please".
+_COUNT_FOLLOWERS = {
+    "then", "and", "or", "but", "nor", "so", "yet", "before", "after", "until", "till", "unless", "when", "whenever",
+    "while", "if", "since", "because", "as", "in", "on", "at", "by", "for", "with", "without", "during", "within", "per",
+    "each", "every", "total", "overall", "max", "maximum", "only", "more", "again", "please", "pls", "now", "today",
+    "altogether", "tops", "the", "a", "an", "this", "that", "it", "them", "is", "are", "should", "must", "will",
+}
+# Words that are themselves a count of times ("twice"), so nothing after them can be the counted thing.
+_TIMES_WORDS = {"once", "twice", "thrice", "einmal", "zweimal"}
+_ATTEMPT_UNITS = {"time", "times", "x", "fois", "veces", "mal"}
+_QUANTITY_MODIFIERS = {"additional", "more", "extra", "further", "total", "separate", "consecutive", "successive"}
+
+
+def _counts_something_else(sentence: str, start: int, end: int) -> bool:
+    """True when a word right after the number names what is counted and it is not an attempt ("100 emails")."""
+    if re.search(r"(?:^|\W)(?:" + "|".join(_TIMES_WORDS) + r")\W*$", sentence[start:end], re.IGNORECASE):
+        return False
+    words = re.findall(r"[^\W\d_]+", re.split(r"[.;:!?,\n]", sentence[end:], maxsplit=1)[0])[:4]
+    if not words:
+        return False
+    # Read left to right: quantity modifiers ("3 additional times", "2 more attempts") are skipped, a unit or attempt
+    # word means attempts, a closed-class word ends the count, and any other word is the thing counted ("3 workers").
+    for word in words:
+        low = word.casefold()
+        if low in _ATTEMPT_UNITS or _RETRY_VERB.match(word) or _ATTEMPT_WORD.match(word):
+            return False
+        if low in _QUANTITY_MODIFIERS:
+            continue
+        return low not in _COUNT_FOLLOWERS
+    return False
+
+
+_ATTEMPT_WORD = re.compile(r"\b(?:try|tries|trying|attempts?|tentatives?|essais|intentos?|versuche?)\b", re.IGNORECASE)
 _RETRY_VERB = re.compile(r"\bre-?try|\bretri|r[ée]essay\w*|wiederhol\w*|reintent\w*|riprov\w*|repit\w*", re.IGNORECASE)
 _STRUCTURED_ATTEMPTS = ("max_attempts", "max_tries", "attempt_limit", "retry_limit")
 _STRUCTURED_RETRIES = ("max_retries", "retries_allowed", "retry_max")
@@ -1278,10 +1316,10 @@ def parse_retry_limit(text: str) -> int | None:
     """Total attempts per operation that prose states, or None. Heuristic wording (spelled numbers, a few languages)."""
     found: list[int] = []
     for sentence in _sentences(_normalize_text(text)) or [text]:
-        for pattern, kind in _RETRY_PATTERNS:
-            match = pattern.search(sentence)
-            if not match:
-                continue
+        # Keep pattern precedence, but a rejected quantity (e.g. a memory limit)
+        # must not hide a later retry limit expressed with the same pattern.
+        matches = ((match, kind) for pattern, kind in _RETRY_PATTERNS for match in pattern.finditer(sentence))
+        for match, kind in matches:
             if kind == "none":
                 found.append(1)
                 break
@@ -1304,6 +1342,12 @@ def parse_retry_limit(text: str) -> int | None:
                 retries = True
             elif unit:  # attempts, tries, times, failures: a count of total attempts
                 retries = False
+            elif (
+                not (_RETRY_VERB.search(sentence) or _ATTEMPT_WORD.search(sentence))
+                or _MEASURE_AFTER.match(sentence, match.end())
+                or _counts_something_else(sentence, match.start(), match.end())
+            ):
+                continue  # "at most 2 GB", "only 1 order", "retry after sending at most 100 emails": not attempts
             else:  # no unit ("at most twice", "höchstens einmal wiederholen"): retries when the sentence says retry
                 retries = bool(_RETRY_VERB.search(sentence))
             found.append(count + 1 if retries else max(count, 1))
