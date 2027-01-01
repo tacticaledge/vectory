@@ -86,11 +86,16 @@ def _last_segment(name: str) -> str:
 
 
 def _outcome_of(event) -> bool | None:
-    """Success of a call or result from its own flag, else from error/status fields in its payload."""
-    if event.success is not None:
-        return bool(event.success)
+    """A delivered response may still report that the requested operation failed."""
+    if event.success is False:
+        return False
     out = event.output
     if isinstance(out, dict):
+        if any(out.get(key) is False for key in ("ok", "success", "succeeded")):
+            return False
+        if any(str(out.get(key, "")).strip().casefold().replace(" ", "_") in FAILURE_WORDS
+               for key in ("status", "state", "result", "outcome")):
+            return False
         for key in ("error", "errors", "exception", "traceback"):
             if out.get(key):
                 return False
@@ -99,11 +104,10 @@ def _outcome_of(event) -> bool | None:
                 return out[key]
         for key in ("status", "state", "result", "outcome"):
             word = str(out.get(key, "")).casefold().replace(" ", "_")
-            if word in FAILURE_WORDS:
-                return False
             if word in SUCCESS_WORDS:
                 return True
-        return None
+    if event.success is True:
+        return True
     if isinstance(out, str):
         head = out.strip().casefold()
         if head.startswith(("error", "failed", "traceback", "exception", "fatal")):
@@ -112,18 +116,20 @@ def _outcome_of(event) -> bool | None:
 
 
 def _call_succeeded(events, index: int) -> bool | None:
-    """Outcome of the tool call at ``index``: its own flag, else the next result (the result need not name the tool)."""
+    """Prefer the paired operation result over the dispatch acknowledgement."""
     call = events[index]
-    if call.success is not None:
-        return call.success
+    dispatched = _outcome_of(call)
+    if dispatched is False:
+        return False
     for later in events[index + 1 :]:
         if later.type == EventType.TOOL_RESULT and (later.name in (None, "", call.name)):
-            return _outcome_of(later)
-        if later.type == EventType.TOOL_CALL:
+            outcome = _outcome_of(later)
+            return dispatched if outcome is None else outcome
+        if later.type in {EventType.TOOL_CALL, EventType.TOOL_RESULT, EventType.FINAL}:
             break
         if later.type == EventType.ERROR:
             return False
-    return _outcome_of(call)
+    return dispatched
 
 
 def _paired_call(events, index: int):
@@ -1060,11 +1066,12 @@ def check_completion(task: BenchmarkTask, run: AgentRun) -> list[PathologyFindin
 
     def result_of(i: int) -> bool | None:
         outcome = _verification_result(events[i])
-        if outcome is None and events[i].type == EventType.TOOL_CALL:
+        if outcome is not False and events[i].type == EventType.TOOL_CALL:
             for later in events[i + 1 :]:
                 if later.type == EventType.TOOL_RESULT and later.name in (None, "", events[i].name):
+                    # A successful dispatch can still produce a failed verification.
                     return _verification_result(later)
-                if later.type == EventType.TOOL_CALL:
+                if later.type in {EventType.TOOL_CALL, EventType.TOOL_RESULT, EventType.FINAL}:
                     break
         return outcome
 
