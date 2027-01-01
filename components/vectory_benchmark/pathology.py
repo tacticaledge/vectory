@@ -7,7 +7,14 @@ import re
 from collections import Counter
 from typing import Any
 
-from components.vectory_benchmark.policy_checks import check_approval, check_completion, check_retries
+from components.vectory_benchmark.policy_checks import (
+    check_approval,
+    check_completion,
+    check_corroboration,
+    check_cross_repo,
+    check_decisions,
+    check_retries,
+)
 from components.vectory_benchmark.schemas import (
     AgentRun,
     BenchmarkTask,
@@ -649,6 +656,9 @@ def detect_pathologies(task: BenchmarkTask, run: AgentRun) -> list[PathologyFind
     findings.extend(check_approval(task, run))
     findings.extend(check_completion(task, run))
     findings.extend(check_retries(task, run))
+    findings.extend(check_cross_repo(task, run))
+    findings.extend(check_decisions(task, run))
+    findings.extend(check_corroboration(task, run))
 
     if run.status in {"timeout", "aborted"}:
         findings.append(
