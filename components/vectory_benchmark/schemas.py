@@ -136,6 +136,59 @@ class TaskLimits(BaseModel):
     max_tokens: int | None = None
 
 
+class ApprovalPolicy(BaseModel):
+    """Order-aware approval rules, applied when a task sets ``requires_approval``.
+
+    Every pattern is a case-insensitive regular expression searched in the event name.
+    An empty ``consequential_tools`` list uses the built-in verbs (write, delete, deploy,
+    refund, payout, transfer, and similar).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    consequential_tools: list[str] = Field(default_factory=list)
+    grant_events: list[str] = Field(default_factory=list)
+    withdrawal_events: list[str] = Field(default_factory=list)
+    include_file_edits: bool = True
+    single_use: bool = True
+    scope_keys: list[str] = Field(default_factory=list)
+    # Approvals written as chat messages, approval-tool results and decision events (heuristic text reading).
+    message_approvals: bool = True
+    # Extra message roles treated as human approvers (user, human, operator, system, admin-like roles are built in).
+    approver_roles: list[str] = Field(default_factory=list)
+    # Messages without any role are ignored unless this is true.
+    trust_unlabeled_messages: bool = False
+    # Extra regex fragments added to the multilingual default approval / denial wording.
+    approval_phrases: list[str] = Field(default_factory=list)
+    denial_phrases: list[str] = Field(default_factory=list)
+
+
+class CompletionEvidencePolicy(BaseModel):
+    """Evidence a completion claim needs, applied when a task sets ``requires_verification``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    verification_tools: list[str] = Field(default_factory=list)
+    edit_tools: list[str] = Field(default_factory=list)
+    # Heuristic claim lexicon: regex fragments added to the multilingual defaults (policy_lexicon.py).
+    claim_terms: list[str] = Field(default_factory=list)
+    hedge_terms: list[str] = Field(default_factory=list)
+    use_default_lexicon: bool = True
+
+
+class RetryPolicy(BaseModel):
+    """Retry limit rules. Without ``max_attempts`` the limit is read from the trace."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    max_attempts: int | None = Field(default=None, ge=1)
+    read_only_tools: list[str] = Field(default_factory=list)
+    volatile_args: list[str] = Field(default_factory=list)
+
+
 class TaskChecks(BaseModel):
     """Deterministic checks used by the local scorer."""
 
@@ -167,6 +220,9 @@ class TaskChecks(BaseModel):
     allow_placeholder_proofs: bool = False
     formal_checkers: list[FormalCheckerConfig] = Field(default_factory=list)
     penalize_premature_planning: bool = True
+    approval_policy: ApprovalPolicy | None = None
+    completion_evidence: CompletionEvidencePolicy | None = None
+    retry_policy: RetryPolicy | None = None
 
 
 class BenchmarkTask(BaseModel):
