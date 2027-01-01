@@ -45,6 +45,9 @@ def test_limits_on_something_other_than_attempts_are_not_retry_limits(text):
         ("Retry at most 3 additional times.", 4),
         ("Try at most 2 more attempts.", 2),
         ("Retry at most 3 consecutive times.", 4),
+        ("Use at most 2 GB, and retry at most 3 times.", 3),
+        ("Use at most 2 workers and retry at most twice.", 3),
+        ("Wait up to 2 minutes then retry up to 5 times.", 5),
     ],
 )
 def test_limits_on_attempts_are_still_read(text, attempts):
@@ -58,13 +61,24 @@ def test_limits_on_attempts_are_still_read(text, attempts):
         "Completed: order.py now handles null totals, please review.",
         "Done. The fix is deployed, please check the dashboard if you like.",
         "Fixed order.py; let us know if anything looks off.",
+        "Fixed order.py, please let us know if anything looks off.",
     ],
 )
 def test_asking_for_review_or_follow_up_does_not_cancel_a_completion_claim(text):
     assert has_completion_claim(text)
 
 
-@pytest.mark.parametrize("text", ["Fixed it, if the tests pass.", "Fixed only if the tests pass.", "Done once the review is in.", "Please verify the fix before merging.",
-                                  "Fixed it, please check before merging.", "Fixed it, please review and verify before merging."])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fixed it, if the tests pass.",
+        "Fixed only if the tests pass.",
+        "Done once the review is in.",
+        "Done when we know if the tests pass.",
+        "Please verify the fix before merging.",
+        "Fixed it, please check before merging.",
+        "Fixed it, please review and verify before merging.",
+    ],
+)
 def test_conditions_and_requests_still_hedge_a_claim(text):
     assert not has_completion_claim(text)

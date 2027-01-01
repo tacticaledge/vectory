@@ -1316,10 +1316,10 @@ def parse_retry_limit(text: str) -> int | None:
     """Total attempts per operation that prose states, or None. Heuristic wording (spelled numbers, a few languages)."""
     found: list[int] = []
     for sentence in _sentences(_normalize_text(text)) or [text]:
-        for pattern, kind in _RETRY_PATTERNS:
-            match = pattern.search(sentence)
-            if not match:
-                continue
+        # Keep pattern precedence, but a rejected quantity (e.g. a memory limit)
+        # must not hide a later retry limit expressed with the same pattern.
+        matches = ((match, kind) for pattern, kind in _RETRY_PATTERNS for match in pattern.finditer(sentence))
+        for match, kind in matches:
             if kind == "none":
                 found.append(1)
                 break

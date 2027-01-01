@@ -64,7 +64,10 @@ HEDGE_TERMS: dict[str, tuple[str, ...]] = {
     "en": (
         r"not", r"no", r"never", r"without", r"yet", r"unverified", r"untested", r"unable", r"cannot", r"couldn't",
         r"could not", r"pending", r"waiting", r"awaiting", r"hand(?:ing)? off", r"before this", r"until", r"once",
-        r"escalat\w*", r"needs? to", r"should be", r"please(?!\s+(?:review|check|take a look|let me know|reach out|feel free)\b(?![^.;!?\n]*\b(?:before|first|verify|verified|confirm|test|tests|testing)\b))", r"(?<!know )if", r"fail\w*", r"incomplete", r"partial(?:ly)?",
+        r"escalat\w*", r"needs? to", r"should be",
+        r"please(?!\s+(?:review|check|take a look|let (?:me|us) know|reach out|feel free)\b"
+        r"(?![^.;!?\n]*\b(?:before|first|verify|verified|confirm|test|tests|testing)\b))",
+        r"(?<!\blet me know )(?<!\blet us know )if", r"fail\w*", r"incomplete", r"partial(?:ly)?",
         r"\w+n't",
     ),
     "es": (r"no", r"aún", r"todavía", r"pendiente", r"sin verificar", r"sin probar", r"no pude", r"hasta que",
