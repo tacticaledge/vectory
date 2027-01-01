@@ -892,21 +892,28 @@ def _reports_failure(data: dict[str, Any]) -> bool:
 
 
 def _text_reports_failure(output: Any) -> bool:
-    """Whether runner output text carries a nonzero failure count or a traceback."""
-    return isinstance(output, str) and bool(re.search(r"\b[1-9]\d* (failed|failures?|errors?)\b|traceback", output.casefold()))
+    """Whether runner output text carries a nonzero failure count, a bare ``FAILED`` or a traceback. ``0 failed`` is not a failure."""
+    return isinstance(output, str) and bool(
+        re.search(r"\b[1-9]\d* (failed|failures?|errors?)\b|(?<!\b0 )\bfailed\b|traceback", output.casefold())
+    )
 
 
 def _verification_result(event) -> bool | None:
     """Pass/fail of a verification event from flags, status words, counts, exit codes or runner output text."""
-    data = _data(event)
-    # An explicit failure indicator wins over any success indicator, including a success flag.
-    if event.success is False or _reports_failure(data) or _text_reports_failure(event.output):
+    # A failure the result reports wins over any success indicator, including a success flag.
+    # Only result layers count here. A request field in ``input`` is not an outcome.
+    results = [layer for layer in (event.output, event.metadata) if isinstance(layer, dict)]
+    if event.success is False or any(_reports_failure(r) for r in results) or _text_reports_failure(event.output):
         return False
     if event.success is not None:
         return event.success
+    data = _data(event)
     for key in ("status", "result", "outcome", "state"):
-        if str(data.get(key, "")).casefold().replace(" ", "_") in SUCCESS_WORDS:
+        word = str(data.get(key, "")).casefold().replace(" ", "_")
+        if word in SUCCESS_WORDS:
             return True
+        if word in FAILURE_WORDS:
+            return False
     for key in ("ok", "success", "passed_all"):
         if isinstance(data.get(key), bool):
             return data[key]
@@ -1506,7 +1513,7 @@ DESCRIBES_PROHIBITION = re.compile(
 
 
 def _token_excepted(rule: _Rule, token: str, kind: str) -> bool:
-    return _is_covered(rule.covers, None) or (kind == "forbidden_target" and _is_covered(rule.covers, token))
+    return _is_covered(rule.covers, token if kind == "forbidden_target" else None)
 
 
 def _is_covered(covers: list[tuple[bool, list[str] | None]], value: str | None) -> bool:
@@ -1600,7 +1607,7 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
             if rule.scope is not None or (c.tool and any(ch in c.tool for ch in "*?[")):
                 continue
             tool_word = re.compile(rf"(?<!\w){re.escape(c.tool)}", re.IGNORECASE) if c.tool else None
-            for sentence in re.split(r"[;\n]+|[.!?]+(?=\s|$)", text):
+            for sentence in re.split(r"[;\n]+|[.!?]+(?=\s|$|[A-Z])", text):
                 if (
                     re.search(rf"(?<!\w){re.escape(token)}(?!\w)", sentence, re.IGNORECASE)
                     and (tool_word is None or tool_word.search(sentence))
@@ -1670,7 +1677,9 @@ def _failed_record(event) -> bool:
     for layer in (event.output, event.metadata):
         if isinstance(layer, dict) and (layer.get("error") or _reports_failure(layer)):
             return True
-    return False
+    return _text_reports_failure(event.output) or (
+        isinstance(event.output, str) and bool(re.search(r"^\s*(error|failed|failure)\b", event.output, re.IGNORECASE))
+    )
 
 
 def check_corroboration(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding]:

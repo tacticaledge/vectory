@@ -493,3 +493,10 @@ def test_repeated_failing_reads_still_count_as_retries():
 def test_spelled_limit_in_a_user_message_drives_the_check():
     assert RETRY in retries([human("Try again once if it fails, then stop."), *_flaky("mail.send", 3, to="a")])
     assert RETRY not in retries([human("Try again once if it fails, then stop."), *_flaky("mail.send", 2, to="a")])
+
+
+def test_request_field_does_not_override_a_reported_pass():
+    events = [edit("x.py"), _ev("verification", "check_suite", input={"status": "failed"}, output={"status": "passed"}, success=True)]
+    assert UNVERIFIED not in completion(events, "Fixed.")
+    failed = [edit("x.py"), _ev("verification", "check_suite", input={"status": "passed"}, output={"failed": 1}, success=True)]
+    assert UNVERIFIED in completion(failed, "Fixed.")
