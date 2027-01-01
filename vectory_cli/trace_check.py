@@ -11,7 +11,7 @@ def register(subparsers):
     parser = subparsers.add_parser("trace-check", help="Check structured approvals in trusted event logs.")
     parser.add_argument("input", type=Path, help="Ordered JSONL export from your application.")
     parser.add_argument("--tool", default=DEFAULT_TOOL)
-    parser.add_argument("--question", help="Ask about early calls, changed scope, errors, retries, unknowns or revocations. Filters rows only.")
+    parser.add_argument("--question", help="Ask about early calls, changed scope, errors, retries, unknowns or approval denials. Include approval for withdrawals and revocations. Filters rows only.")
     parser.add_argument("--out", type=Path)
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument("--save-cases", type=Path, help="Save expected tool and argument digests for review.")

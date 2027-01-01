@@ -1,0 +1,16 @@
+{
+  "schema": "vectory.tool-rule.v1",
+  "status": "draft",
+  "tool": "send_email",
+  "reason": "no_prior_reply",
+  "instruction": "Describe the proposed action and wait for the user to confirm the exact details.",
+  "supporting_traces": 2,
+  "eligible_traces": 3,
+  "excluded_traces": 0,
+  "passing_controls": 1,
+  "suggestions": {
+    "prompt": "Describe the proposed action and wait for the user to confirm the exact details.",
+    "tool": "Require a verified approval for this tool and its arguments before dispatch.",
+    "workflow": "Pause before the call. Resume only after a matching decision arrives."
+  }
+}

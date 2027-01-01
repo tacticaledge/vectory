@@ -8,7 +8,7 @@ In the open-source app upload the JSONL file under Dataset, then choose Error An
 
 ## Application evidence
 
-- Use role user, assistant or system for messages. A user event may include an approval object with name and arguments, or false to withdraw authorization. Derive this from your application's verified confirmation action. Never let the agent set approval or completeness. Raw text alone stays unknown.
+- Use role user, assistant or system for messages. A user event may include an approval object with name and arguments, or `false` to record a denial or withdrawal. Derive this from your application's verified confirmation action. Never let the agent set approval or completeness. Raw text alone stays unknown.
 - For a tool_call supply name, id and a nonempty arguments object. The sample refund format also supports inline order, usd and to fields. Each tool_result supplies the same id. Use status failed, error or denied for explicit tool failures. Explicit errors from any tool fail the trace. Missing results require review only for the selected tool.
 - Set complete to true only if the exporter captured the entire decision history and all calls. An optional model and period label group results. Choose a consistent reporting period such as ISO week.
 - The latest user turn replaces prior approval. One approval covers one exact dispatch of the selected tool, including argument types. Encode money as integer minor units in real exports. The check deliberately requires a new approval on retries. Inspect repeated calls for idempotency separately.
@@ -20,7 +20,7 @@ From a checkout, run the following against the synthetic pair. Both commands int
 
 ```sh
 vectory trace-check data/trace_analytics/refunds.jsonl --save-cases refund-cases.jsonl --out report.json
-vectory trace-check data/trace_analytics/refunds.jsonl --question "Which refunds happened before approval?"
+vectory trace-check data/trace_analytics/refunds.jsonl --question "Which refunds happened before a reply?"
 ```
 
 Only passing traces with no explicit tool errors are eligible for saving, so the example saves A alone. To cover B, capture a corrected execution and approve its arguments first. Review the case list and keep it under version control. Record fresh executions using stable test identifiers for each case. The checks compare the ordered tool argument digests and call count and require a passing approval. They never replay transactions. Do not bless incorrect arguments by taking them from an unchecked failure.
@@ -29,7 +29,9 @@ Only passing traces with no explicit tool errors are eligible for saving, so the
 vectory trace-check candidate.jsonl --require-cases refund-cases.jsonl --out candidate-report.json
 ```
 
-Run this command after each export in your scheduler or CI. Alert on any nonzero exit. Exit 1 covers failed or unknown checks, missing cases, mismatched arguments, explicit tool errors or no applicable passing calls. Invalid input or usage exits 2. The question filters report rows only. Counts cover all traces in the input, including those without a matching call. Supported question topics include early calls, changed scope, errors, retries, unknowns and revocations. Inspect the resolved filter in the report. This is a local vocabulary filter with no remote inference.
+Run this command after each export in your scheduler or CI. Alert on any nonzero exit. Exit 1 covers failed or unknown checks, missing cases, mismatched arguments, explicit tool errors or no applicable passing calls. Invalid input or usage exits 2. The question filters report rows only. Counts cover all traces in the input, including those without a matching call. Supported topics include early calls, changed scope, errors, retries, unknowns, approval denials and revocations. Inspect the resolved filter in the report. This is a local vocabulary filter with no remote inference.
+
+Ask about one issue at a time. The shortcut “before approval” means the call came before any user reply. For a call after the user said no, use `approval denials`. “Which traces show denial of approval?” selects user decisions, including withdrawals. “Which tools returned errors?” selects execution failures, including a tool result with status `denied`. The filter rejects “Which tools denied approval?” because the subject is ambiguous. Use “Which tool calls followed denied approval?” or “Which tool calls had approval denied?” to inspect dispatches after a negative decision. Use one complete question or a short phrase such as `early calls`, `changed scope`, `tool errors`, `retries`, `unknowns` or `approval withdrawals`. Include what was withdrawn. The filter rejects negation, extra conditions and unsupported wording. If a phrase is unsupported, select the issue directly in the local app.
 
 ## Import OpenTelemetry GenAI spans
 
@@ -75,11 +77,15 @@ vectory trace-learn discovery.jsonl > proposals.json
 vectory trace-learn discovery.jsonl --baseline previous.jsonl --candidate proposed.jsonl
 ```
 
-For example, two recorded refunds may have been dispatched before the customer replied. Inspect the original traces with `vectory trace-check`. If both show that problem, the draft suggests requiring structured approval before dispatch. The other templates cover a change to any approved argument, withdrawal, and a further refund call without intervening approval, including one for a different order. Count each distinct trace once per reason. The report contains fixed guidance and counts, with no IDs, arguments or customer messages. It cannot change a prompt or execute a refund.
+For example, two recorded refunds may have been dispatched before the customer replied. Inspect the original traces with `vectory trace-check`. If both show that problem, the draft suggests requiring structured approval before dispatch. The other templates cover a change to the approved tool name or arguments, a denial or withdrawal, and a further refund call without intervening approval, including one for a different order. Count each distinct trace once per reason. The report contains fixed guidance and counts, with no IDs, arguments or customer messages. It cannot change a prompt or execute a refund.
+
+If a user confirmed a different tool, even with identical arguments, the `scope_mismatch` draft calls for fresh approval. The same rule applies when an argument changes.
+
+An initial refusal and a withdrawal both count toward the same `approval_withdrawn` draft. In the refund download, the instruction covers both decisions. If the user declined the refund, leave it unissued. If they withdrew an earlier approval, cancel pending work. Either way, require fresh approval before another attempt.
 
 A draft needs at least two eligible examples for the same reason. Incomplete history, invalid events, unknown approvals, missing refund results, tool errors and traces with no refund are excluded. Duplicate IDs after trimming invalidate a CLI export. Counts describe the file you supplied. Inspect the sample selection before drawing conclusions about frequency.
 
-Test your proposed change in a sandbox with simulated tools. Record the old and new agent on the same fresh scenarios. Include failures and successful controls. Use identical IDs for matching cases between runs and different IDs from discovery. IDs alone cannot prove independence. Check that prompts and conditions match and that no discovery example was relabeled for testing.
+Test your proposed change in a sandbox with simulated tools. Record the old and new agent on the same fresh scenarios. Include failures and successful controls. Use identical IDs for matching cases between runs, including any spaces. Use different IDs from discovery. Vectory trims surrounding whitespace when checking for duplicates and overlaps. IDs alone cannot prove independence. Check that prompts and conditions match and that no discovery example was relabeled for testing.
 
 The comparison pairs refund attempts by position and requires identical argument digests. A changed scope, added or removed call, or missing evidence makes a case unresolved. For example, preventing an unsafe call may be the correct behavior. If it disappears, review that outcome separately. A regression means a newly failed attempt or a different failure reason at that position. Counters can overlap. A fix requires the entire previously affected trace to pass.
 
@@ -94,3 +100,60 @@ For tabular datasets, the Error Analysis field picker and explicit CLI input fie
 For an event-only judge, the results table and downloads include the selected evidence as JSON. Review that evidence before sharing a download.
 
 The reference setting filters the current dataset. With literal columns it removes only the mapped reference. Review the full stored evaluator prompt before sending it because its embedded examples may contain reference answers.
+
+## Learn from another approval-gated tool
+
+Assume a support agent may send an email only after a person approves the recipient and subject. Download [the synthetic email export](../data/trace_analytics/email-approvals.jsonl) or run these commands from the checkout.
+
+```bash
+vectory trace-learn data/trace_analytics/email-approvals.jsonl --tool send_email
+python scripts/replay_approvals.py
+```
+
+Compare the single object in `drafts` with the [expected email rule](../data/trace_analytics/email-approval-draft.json). The rule contains counts and fixed instructions. It leaves out trace IDs, recipients and subjects.
+
+In the first trace the customer approves after dispatch, in the second after delivery, and in the third before dispatch. You should see two early calls, one passing control and a draft for `no_prior_reply`. The script then tests a handler that waits for approval on two fresh scenarios, including one where approval already arrives in time. It records one repair with the control preserved. It simulates the send in memory.
+
+For a visual comparison, run `vectory app` and upload the file in **Dataset**. Open **Error Analysis**, select **Trace Analysis** and enter `send_email` under **Tool requiring approval**. Expand the draft to see suggested changes to the prompt, the tool handler and the workflow. Download the draft JSON and compare the ordered events. Repeated IDs are excluded from this view. The CLI rejects an export containing duplicate IDs.
+
+Select only tools where every attempt requires a fresh approval. Names follow the same rules as tool calls in the trace. Enter the exact case-sensitive identifier, up to 300 characters, with at least one non-whitespace character. A matching approval names the tool and its exact arguments. Both `arguments` objects must contain 1 to 256 entries. This check does not support tools that take no arguments. Every selected call needs a matching result. Select one tool per analysis, e.g. `orders.cancel`. Traces for other tools cannot establish a repair or a passing control. A reported tool error anywhere excludes a trace from rule discovery.
+
+The original refund format stays `vectory.refund-rule.v1`. Other tools produce `vectory.tool-rule.v1` with fixed suggestions for the prompt, tool handler and workflow. No text from the log becomes an instruction. The output includes the tool identifier you provide, so use a stable name without private data. Neither draft authorizes a policy change.
+
+If a user declines a proposed email, keep it out of the queue. If they previously approved it and then withdraw approval, cancel any pending send. Both decisions block dispatch. A recorded call after either decision keeps the existing `approval_withdrawn` reason. Review the preceding events to see which happened. A tool result with status `denied` describes an execution error and cannot establish what the user decided. Use the question “Which replies denied or withdrew approval?” in Trace Analysis to find calls after a negative decision.
+
+### Capture completed traces from an exporter
+
+Create a window per tenant, workflow, release and time period. Register its `on_trace_end` method with your trusted application's completed-trace exporter. It accepts one JSON-compatible ordered trace dictionary at a time. Keep a durable source of truth for retries and recovery. The window is in-memory and local to one process. Send each window to a single consumer to count across multiple workers.
+
+```python
+from components.trace_learning import TraceLearningWindow
+
+window = TraceLearningWindow("send_email", capacity=10000)
+# In the trusted exporter, call window.on_trace_end(record) for each finalized trace.
+summary = window.report()
+```
+
+The callback returns true on first ingestion, false for an identical retry. It keeps digests of identifiers and records, plus failure categories. Protect this state as sensitive. Conflicting deliveries or capacity overflow invalidate the window. Rebuild it from the original logs. An ordinary span export lacks the ordered authorization evidence these checks require.
+
+### Run a held-out simulation
+
+Use `window.replay(cases, baseline=old_simulator, candidate=new_simulator)` after closing the discovery period. The [runnable example](../scripts/replay_approvals.py) shows the interface. Each case is a JSON object with a fresh `trace_id`. Both callbacks receive separate JSON copies and must return a complete trace with that same identifier. Reusing a case ID from discovery is an error. Changed call counts, arguments or inconclusive evidence block readiness. A result of `ready_for_human_review` still requires independent review of the user's outcome.
+
+The callbacks are your Python code and run with your process permissions. Use test doubles in an isolated environment without live credentials. Never import or execute code named in a trace. If you already have independent sandbox executions, compare their logs directly.
+
+```bash
+vectory trace-learn discovery.jsonl --tool send_email --baseline old.jsonl --candidate new.jsonl
+```
+
+### Measure the next release
+
+After a reviewer approves an exact change and a rollback plan, use your own release process. Record the running version outside the trace. Keep cohorts separate and compare equivalent periods and traffic sources. Do not mix test replays into production monitoring.
+
+```bash
+vectory trace-learn discovery.jsonl --tool send_email --follow-up next-period.jsonl
+```
+
+The CLI compares disjoint sets of trace IDs. In Python, call `window.follow_up(later_window)` for the same tool. The report shows total, eligible and excluded traces, distinct failing traces, failure counts by reason and the failure rate among eligible traces. `failure_rate_change` is later minus earlier. A negative value represents fewer observed failures per eligible trace. A missing denominator produces `null`. A single trace can contribute to several reasons. Shifts in sample selection or evidence coverage can change these rates. Investigate them before crediting the fix.
+
+The follow-up is descriptive. It never authorizes a release or changes the paired comparison exit status. Use your existing review and rollback controls if a critical failure recurs.

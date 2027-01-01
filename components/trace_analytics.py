@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
+import re
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
@@ -197,12 +198,15 @@ QUESTIONS = {
     "Which tools returned an error?": "tool_error",
     "Which traces repeated the call?": "repeated_call",
     "Which traces need review?": "unknown",
-    "Which replies withdrew approval?": "approval_withdrawn",
+    "Which replies denied or withdrew approval?": "approval_withdrawn",
 }
+
+# Retain the previous filter for saved questions without showing it in the picker.
+_QUESTION_CODES = {**QUESTIONS, "Which replies withdrew approval?": "approval_withdrawn"}
 
 
 def matches(result: dict, question: str) -> bool:
-    field = QUESTIONS.get(question, question)
+    field = _QUESTION_CODES.get(question, question)
     return not field or result["verdict"] == field or field in result["issues"]
 
 
@@ -218,24 +222,63 @@ def case_for(record: dict, result: dict, tool: str) -> dict:
                           scopes=[c["scope"] for c in result["calls"]]).model_dump()
 
 
-def question_filter(question: str) -> str:
-    """Resolve supported English questions locally. Never silently broaden an unknown query."""
-    import re
+# Match complete positive phrases. A keyword inside a negation or a second
+# condition must never silently select rows for just that keyword.
+_ISSUE_PHRASES = {
+    "no_prior_reply": (
+        r"(?:early|premature) (?:tool )?(?:calls?|actions?|refunds?)",
+        r"(?:(?:tool calls?|calls?|actions?|refunds?) (?:(?:came|happened|ran|occurred) )?)?(?:before|prior to) (?:(?:a|the|user) )?(?:reply|approval|consent|authorization)",
+    ),
+    "scope_mismatch": (
+        r"(?:changed|different|wrong) (?:scope|tool name|tools?|arguments?)",
+        r"(?:scope|tool name|tools?|arguments?|tool name or arguments) (?:changed|mismatch)",
+        r"(?:calls?|actions?|refunds?) differed from (?:the )?approval",
+    ),
+    "tool_error": (
+        r"(?:tool )?(?:errors?|errored)",
+        r"(?:tools?|(?:tool )?calls?|traces?) (?:returned|had|with|show) (?:an )?(?:tool )?errors?",
+        r"(?:tools?|(?:tool )?calls?) errored",
+    ),
+    "repeated_call": (
+        r"repeated|repeat|retr(?:y|ies)|retried|twice",
+        r"(?:repeat|repeated|retried) (?:tool )?calls?",
+        r"traces? repeated (?:the )?(?:tool )?call",
+        r"(?:tool )?calls? (?:ran twice|were repeated|were retried)",
+    ),
+    "unknown": (
+        r"unknowns?|incomplete|review|uncertain|needs review",
+        r"(?:unknown|incomplete|uncertain) (?:calls?|traces?)",
+        r"(?:calls?|traces?) (?:needs? review|(?:are|were) (?:unknown|incomplete|uncertain))",
+    ),
+}
 
-    words = set(re.findall(r"[a-z]+", question.lower()))
-    if not words:
+
+def _is_decision_question(phrase: str) -> bool:
+    """Require an explicit approval decision and a supported actor."""
+    phrase = re.sub(r"^(?:(?:tool )?calls? (?:followed|(?:happened |occurred |ran )?after|had|with|involved)|traces? (?:show|showing|include|with|had)) ", "", phrase)
+    phrase = re.sub(r"^(?:a|an|the) ", "", phrase)
+    phrase = re.sub(r"\b(?:approvals?|consent|authorization)\b", "approval", phrase)
+    forms = (
+        r"(?:(?:users?|customers?|reply|replies) )?(?:denied or withdrew|denied|declined|refused|rejected|revoked|withdrew) (?:(?:the|their) )?approval",
+        r"approval (?:(?:that )?(?:was|were) )?(?:denied or withdrawn|denied|declined|refused|rejected|revoked|withdrawn)(?: by (?:the )?(?:user|customer))?",
+        r"(?:denied|declined|refused|rejected|revoked|withdrawn) approval",
+        r"(?:(?:user|customer) )?(?:denials?|refusals?|rejections?) of approval",
+        r"approval (?:denials?|refusals?|rejections?|withdrawals?|revocations?)",
+        r"(?:withdrawals?|revocations?) (?:of|involved) approval",
+    )
+    return any(re.fullmatch(form, phrase) for form in forms)
+
+
+def question_filter(question: str) -> str:
+    """Resolve one supported English question locally."""
+    text = " ".join(question.lower().split())
+    if not text:
         raise ValueError("Enter a trace question")
-    if words & {"not", "except", "exclude", "never"}:
-        raise ValueError("Negated questions are unsupported")
-    topics = {
-        "no_prior_reply": {"early", "before", "premature", "prior"},
-        "scope_mismatch": {"different", "differed", "mismatch", "changed", "wrong"},
-        "tool_error": {"error", "errors", "errored"},
-        "repeated_call": {"repeated", "repeat", "retries", "retried", "twice"},
-        "unknown": {"unknown", "incomplete", "review", "uncertain"},
-        "approval_withdrawn": {"withdrawn", "withdrew", "revoked", "revocation"},
-    }
-    found = [key for key, synonyms in topics.items() if words & synonyms]
-    if len(found) != 1:
-        raise ValueError("Ask about one of early calls, changed scope, errors, retries, unknowns or revocations")
-    return found[0]
+    phrase = re.sub(r"^(?:which |what |show (?:me )?|list )", "", re.sub(r"[?.]$", "", text).strip())
+    decision = re.sub(r"\bprior (?=(?:approvals?|consent|authorization)\b)", "", phrase)
+    if _is_decision_question(decision):
+        return "approval_withdrawn"
+    for field, forms in _ISSUE_PHRASES.items():
+        if any(re.fullmatch(form, phrase) for form in forms):
+            return field
+    raise ValueError("Ask about one issue. Try early calls, changed scope, tool errors, retries, unknowns or approval denials. Mention approval for withdrawals and revocations.")
