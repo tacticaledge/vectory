@@ -566,3 +566,14 @@ def test_runner_text_is_unknown_with_or_without_failure_words(summary):
 def test_runner_text_never_overrides_a_structured_signal(summary):
     assert UNVERIFIED not in completion([edit("x.py"), tests_run(output=summary, success=True)], "Fixed.")
     assert UNVERIFIED in completion([edit("x.py"), tests_run(output=summary, success=True, metadata={"failed": 2})], "Fixed.")
+
+
+@pytest.mark.parametrize("payload", [{"failed": 1}, {"exit_code": 2}, {"errors": 3}, {"status": "cancelled"}, {"passed": False}])
+def test_dispatch_success_does_not_hide_a_structured_operation_failure(payload):
+    from components.vectory_benchmark.policy_checks import _call_succeeded
+    from components.vectory_benchmark.trace_parser import normalize_run
+
+    events = normalize_run(_run([_ev("tool_call", "payments.refund", success=True), _ev("tool_result", "payments.refund", output=payload)])).events
+    assert _call_succeeded(events, 0) is False
+    ok = normalize_run(_run([_ev("tool_call", "payments.refund", success=True), _ev("tool_result", "payments.refund", output={"refund": "r1"})])).events
+    assert _call_succeeded(ok, 0) is True

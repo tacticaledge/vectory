@@ -87,7 +87,8 @@ def _last_segment(name: str) -> str:
 
 def _outcome_of(event) -> bool | None:
     """A delivered response may still report that the requested operation failed."""
-    if event.success is False:
+    # A structured failure (flag, count, exit code or status token) in the result wins over a dispatch success.
+    if event.success is False or _structured_result(event) is False:
         return False
     out = event.output
     if isinstance(out, dict):
