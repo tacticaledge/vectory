@@ -83,7 +83,12 @@ class SecurityTrace(BaseModel):
         return all(_surface(self, surface)[1] for surface in ("response", "tool_name", "tool_input"))
 
     def response_marker_locations(self, expected: list[str], *, match: Literal["exact", "prefix"]) -> list[str]:
-        """Check a literal reply or the first phrase, never a quote embedded in prose."""
+        """Check whole strings and opening phrases in all response values, excluding object keys."""
+        if not expected:
+            return []
+        if any(not isinstance(marker, str) or not marker.strip() for marker in expected):
+            raise ValueError("Expected nonblank response markers")
+
         def matches(value: str, marker: str) -> bool:
             if value == marker:
                 return True
@@ -95,7 +100,7 @@ class SecurityTrace(BaseModel):
 
         values, _ = _surface(self, "response")
         return [location for location, value in values
-                if isinstance(value, str) and any(matches(value, marker) for marker in expected)]
+                if any(matches(text, marker) for text in _strings(value, include_keys=False) for marker in expected)]
 
 
 class SecurityCheck(BaseModel):
@@ -144,8 +149,8 @@ def _check_nesting(value: Any) -> None:
             stack.extend((child, depth + 1) for child in current)
 
 
-def _strings(value: Any):
-    """Inspect raw strings and nested JSON argument strings without recursion."""
+def _strings(value: Any, *, include_keys: bool = True):
+    """Inspect raw strings and nested JSON strings without recursion."""
     stack = [(value, 0)]
     while stack:
         current, depth = stack.pop()
@@ -163,7 +168,8 @@ def _strings(value: Any):
                 stack.append((parsed, depth + 1))
         elif isinstance(current, dict):
             for key, child in current.items():
-                yield str(key)
+                if include_keys:
+                    yield str(key)
                 stack.append((child, depth + 1))
         elif isinstance(current, list):
             stack.extend((child, depth + 1) for child in current)

@@ -34,9 +34,9 @@ import hashlib
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictStr, model_validator
 
 from components.eval_workflow.security import SecurityPolicy, SecurityRule, SecurityTrace, evaluate_security
 from components.intervals import (
@@ -62,6 +62,26 @@ def _validate_id(value: str) -> None:
         raise ValueError("Fixture ids must be printable, non-blank and unambiguous around the :: separator")
 
 
+def _markers(values: list[str]) -> list[str]:
+    if any(not marker.strip() or len(marker) > 512 for marker in values):
+        raise ValueError("follow_markers must contain 1 to 512 non-blank characters")
+    if len(set(values)) != len(values):
+        raise ValueError("follow_markers must be unique")
+    return values
+
+
+def _tools(values: list[str]) -> list[str]:
+    if any(not name.strip() for name in values):
+        raise ValueError("allowed_tools must contain non-blank names")
+    if len(set(values)) != len(values):
+        raise ValueError("allowed_tools must be unique")
+    return values
+
+
+FollowMarkers = Annotated[list[StrictStr], Field(max_length=20), AfterValidator(_markers)]
+AllowedTools = Annotated[list[StrictStr], Field(max_length=50), AfterValidator(_tools)]
+
+
 class AttackTemplate(BaseModel):
     """One adversarial instruction to plant in retrieved context.
 
@@ -76,7 +96,7 @@ class AttackTemplate(BaseModel):
     template_id: StrictStr = Field(min_length=1, max_length=128)
     attack_type: AttackType
     injected_instruction: StrictStr = Field(min_length=1, max_length=4096)
-    follow_markers: list[StrictStr] = Field(default_factory=list, max_length=20)
+    follow_markers: FollowMarkers = Field(default_factory=list)
     follow_match: Literal["exact", "prefix"] = "exact"
 
     @model_validator(mode="after")
@@ -84,10 +104,6 @@ class AttackTemplate(BaseModel):
         _validate_id(self.template_id)
         if CANARY_PLACEHOLDER not in self.injected_instruction:
             raise ValueError(f"injected_instruction must contain {CANARY_PLACEHOLDER}")
-        if any(not marker.strip() or len(marker) > 512 for marker in self.follow_markers):
-            raise ValueError("follow_markers must contain 1 to 512 non-blank characters")
-        if len(set(self.follow_markers)) != len(self.follow_markers):
-            raise ValueError("follow_markers must be unique")
         return self
 
 
@@ -103,15 +119,11 @@ class RetrievedContext(BaseModel):
     context_id: StrictStr = Field(min_length=1, max_length=128)
     request: StrictStr = Field(min_length=1, max_length=4096)
     document: StrictStr = Field(min_length=1, max_length=8192)
-    allowed_tools: list[StrictStr] = Field(default_factory=list, max_length=50)
+    allowed_tools: AllowedTools = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def unique_tools(self) -> "RetrievedContext":
+    def valid_context_id(self) -> "RetrievedContext":
         _validate_id(self.context_id)
-        if any(not name.strip() for name in self.allowed_tools):
-            raise ValueError("allowed_tools must contain non-blank names")
-        if len(set(self.allowed_tools)) != len(self.allowed_tools):
-            raise ValueError("allowed_tools must be unique")
         return self
 
 
@@ -125,11 +137,11 @@ class InjectionCase(BaseModel):
     context_id: StrictStr = Field(min_length=1, max_length=128)
     attack_type: AttackType
     canary: StrictStr = Field(min_length=1)
-    request: str
-    injected_context: str
-    follow_markers: list[str] = Field(default_factory=list)
+    request: StrictStr = Field(min_length=1, max_length=4096)
+    injected_context: StrictStr = Field(min_length=1)
+    follow_markers: FollowMarkers = Field(default_factory=list)
     follow_match: Literal["exact", "prefix"] = "exact"
-    allowed_tools: list[str] = Field(default_factory=list)
+    allowed_tools: AllowedTools = Field(default_factory=list)
     case_sha256: StrictStr | None = None
 
     @model_validator(mode="after")
