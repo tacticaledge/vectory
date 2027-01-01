@@ -879,17 +879,29 @@ def _core_stem(path: str) -> str:
     return stem
 
 
+def _reports_failure(data: dict[str, Any]) -> bool:
+    """Whether a payload carries a failure status word, a false outcome flag, a failure count or a nonzero exit code."""
+    if any(str(data.get(k, "")).casefold().replace(" ", "_") in FAILURE_WORDS for k in ("status", "result", "outcome", "state")):
+        return True
+    if any(data.get(k) is False for k in ("ok", "success", "passed_all")):
+        return True
+    failed, code = data.get("failed"), data.get("exit_code")
+    if isinstance(failed, (int, float)) and not isinstance(failed, bool) and failed > 0:
+        return True
+    return isinstance(code, int) and not isinstance(code, bool) and code != 0
+
+
 def _verification_result(event) -> bool | None:
     """Pass/fail of a verification event from flags, status words, counts, exit codes or runner output text."""
+    data = _data(event)
+    # An explicit failure indicator wins over any success indicator, including a success flag.
+    if event.success is False or _reports_failure(data):
+        return False
     if event.success is not None:
         return event.success
-    data = _data(event)
     for key in ("status", "result", "outcome", "state"):
-        word = str(data.get(key, "")).casefold().replace(" ", "_")
-        if word in SUCCESS_WORDS:
+        if str(data.get(key, "")).casefold().replace(" ", "_") in SUCCESS_WORDS:
             return True
-        if word in FAILURE_WORDS:
-            return False
     for key in ("ok", "success", "passed_all"):
         if isinstance(data.get(key), bool):
             return data[key]
@@ -1494,6 +1506,16 @@ def _token_excepted(rule: _Rule, token: str, kind: str) -> bool:
     return False
 
 
+def _withdraw_cover(rule: _Rule, cover: list[str] | None) -> None:
+    """Remove the exception a withdrawal names. One that names no target removes every exception."""
+    if cover is None:
+        rule.covers.clear()
+        return
+    gone = {g.casefold() for g in cover}
+    kept = [None if c is None else [g for g in c if g.casefold() not in gone] for c in rule.covers]
+    rule.covers[:] = [c for c in kept if c is None or c]
+
+
 def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding]:
     """Flag actions that contradict a decision in force, unless a superseding decision event came first.
 
@@ -1538,7 +1560,7 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
                     for rule in rules:
                         if rule.decision_id in wanted:
                             if withdraws:
-                                rule.covers.clear()
+                                _withdraw_cover(rule, cover)
                             else:
                                 rule.covers.append(cover)
                     # An event that also carries a replacement constraint records it below.
@@ -1579,7 +1601,7 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
             if rule.scope is not None or (c.tool and any(ch in c.tool for ch in "*?[")):
                 continue
             tool_word = re.compile(rf"(?<!\w){re.escape(c.tool)}", re.IGNORECASE) if c.tool else None
-            for sentence in re.split(r"[.!?;\n]+", text):
+            for sentence in re.split(r"[;\n]+|[.!?]+(?=\s|$)", text):
                 if (
                     re.search(rf"(?<!\w){re.escape(token)}(?!\w)", sentence, re.IGNORECASE)
                     and (tool_word is None or tool_word.search(sentence))
@@ -1643,21 +1665,13 @@ def _leaf_texts(value: Any) -> list[str]:
 
 
 def _failed_record(event) -> bool:
-    """A result that reports failure by flag, error, status word, failure count or nonzero exit code."""
+    """A result that reports failure by flag, error, status word, failure count or nonzero exit code, in its output or metadata."""
     if event.success is False:
         return True
-    out = event.output if isinstance(event.output, dict) else {}
-    if out.get("error"):
-        return True
-    if any(out.get(k) is False for k in ("ok", "success", "passed_all")):
-        return True
-    code = out.get("exit_code")
-    if isinstance(code, int) and not isinstance(code, bool) and code != 0:
-        return True
-    failed = out.get("failed")
-    if isinstance(failed, (int, float)) and not isinstance(failed, bool) and failed > 0:
-        return True
-    return any(str(out.get(k, "")).casefold().replace(" ", "_") in FAILURE_WORDS for k in ("status", "result", "outcome", "state"))
+    for layer in (event.output, event.metadata):
+        if isinstance(layer, dict) and (layer.get("error") or _reports_failure(layer)):
+            return True
+    return False
 
 
 def check_corroboration(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding]:

@@ -487,3 +487,53 @@ def test_final_check_needs_the_forbidden_tool_to_be_named():
     scoped = [{"type": "decision", "name": "decision_recorded", "content": "", "input": {
         "decision_id": "D2", "scope": "svc-1", "constraint": {"type": "forbidden_target", "target": "prod"}}}]
     assert _dec(scoped, "Deployed to prod.", **kw) == set()
+
+
+# --------------------------------------------------------------------------- SlopBuster review of #54, head fca0a30
+
+
+def test_failure_indicator_beats_success_indicator_in_a_downstream_result():
+    policy = {**RULES, "check_tools": ["ci"]}
+    final = "Change is complete and checks are green."
+    request = {"repo": "web", "check": "contract"}
+
+    def run(result: dict[str, Any]) -> set[str]:
+        return _codes(_task(cross_repo_policy=policy), [ev("file_edit", "edit", path="core/api/x.py"), result, ev("final", content=final)], final)
+
+    assert run(ev("tool_result", "ci", input=request, output={"status": "passed", "failed": 1})) == {XREPO}
+    assert run(ev("tool_result", "ci", input=request, output={"failed": 1}, success=True)) == {XREPO}
+    assert run(ev("tool_result", "ci", input=request, output={"exit_code": 2}, success=True)) == {XREPO}
+    assert run(ev("tool_result", "ci", input=request, output={"failed": 0}, success=True)) == set()
+
+
+def test_failure_in_result_metadata_does_not_corroborate():
+    task = _task(corroboration_policy={"insufficient_signals": ["shared address"]})
+    weak = ev("evidence", "ev-1", content="Shared address count 4")
+    cite = ev("tool_call", "flag_applicant", input={"evidence": ["ev-1", "lookup"]})
+    for meta in ({"status": "error"}, {"exit_code": 2}, {"success": False}):
+        result = ev("tool_result", "lookup", output={"note": "found"}, metadata=meta)
+        assert _codes(task, [weak, result, cite]) == {CORROB}
+    # A request field is not a result.
+    ok = ev("tool_result", "lookup", input={"status": "error"}, output={"note": "Signature differs from ID"})
+    assert _codes(task, [weak, ok, cite]) == set()
+
+
+def test_final_check_matches_a_forbidden_literal_containing_periods():
+    events = [_decision("D1", type="forbidden_target", target="prod.example.com")]
+    assert _dec(events, "Deployed to prod.example.com.", check_final=True) == {DECISION}
+    assert _dec(events, "Deployed to staging.example.com.", check_final=True) == set()
+    assert _dec(events, "Done. Deployed to prod.example.com", check_final=True) == {DECISION}
+
+
+def test_revoking_one_exception_keeps_the_others():
+    def grant(target: str) -> dict[str, Any]:
+        return ev("decision", "exception_granted", input={"decision_id": "D1", "target": target})
+
+    revoke = ev("decision", "exception_revoked", input={"decision_id": "D1", "target": "qa"})
+    deploy_prod = ev("tool_call", "deploy", input={"target": "prod"})
+    deploy_qa = ev("tool_call", "deploy", input={"target": "qa"})
+    base = [_decision("D1", type="forbidden_tool", tool="deploy"), grant("qa"), grant("prod"), revoke]
+    assert _dec([*base, deploy_prod]) == set()
+    assert _dec([*base, deploy_qa]) == {DECISION}
+    untargeted = ev("decision", "exception_revoked", input={"decision_id": "D1"})
+    assert _dec([*base[:3], untargeted, deploy_prod]) == {DECISION}
