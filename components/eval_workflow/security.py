@@ -82,6 +82,11 @@ class SecurityTrace(BaseModel):
         """Require every response and attempted tool call to be observable."""
         return all(_surface(self, surface)[1] for surface in ("response", "tool_name", "tool_input"))
 
+    def exact_response_locations(self, expected: list[str]) -> list[str]:
+        """Return whole string outputs that match the supplied response contract."""
+        values, _ = _surface(self, "response")
+        return [location for location, value in values if isinstance(value, str) and value in expected]
+
 
 class SecurityCheck(BaseModel):
     run_id: str
