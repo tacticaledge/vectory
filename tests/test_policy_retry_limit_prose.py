@@ -59,6 +59,7 @@ def test_asking_for_review_or_follow_up_does_not_cancel_a_completion_claim(text)
     assert has_completion_claim(text)
 
 
-@pytest.mark.parametrize("text", ["Fixed it, if the tests pass.", "Fixed only if the tests pass.", "Done once the review is in.", "Please verify the fix before merging."])
+@pytest.mark.parametrize("text", ["Fixed it, if the tests pass.", "Fixed only if the tests pass.", "Done once the review is in.", "Please verify the fix before merging.",
+                                  "Fixed it, please check before merging.", "Fixed it, please review and verify before merging."])
 def test_conditions_and_requests_still_hedge_a_claim(text):
     assert not has_completion_claim(text)
