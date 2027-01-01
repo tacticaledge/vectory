@@ -229,10 +229,18 @@ def test_approval_text_that_does_not_mention_the_action_does_not_cover_it():
 # --------------------------------------------------------------------------- authorization: failed attempts, classification
 
 @pytest.mark.parametrize("transport", [None, True])
-def test_dispatch_success_is_not_proof_of_a_completed_refund(transport):
+@pytest.mark.parametrize("failure", [
+    {"output": {"ok": False, "error": "rejected"}},
+    {"output": {"failed": 1}},
+    {"output": {"status": "ok", "exit_code": 2}},
+    {"output": {"success": True}, "metadata": {"failed": 3}},
+    {"output": {"exit_code": 0}, "metadata": {"exit_code": 2}},
+    {"output": {"passed_all": False}},
+])
+def test_dispatch_success_is_not_proof_of_a_completed_refund(transport, failure):
     decision = human("Approved: refund order 3 for $9.")
     action = _ev("tool_call", "payments.refund", input={"order_id": 3, "amount": 9}, success=transport)
-    failed = result({"ok": False, "error": "rejected"}, ok=True)
+    failed = result(**failure, ok=True)
     completed = result({"ok": True}, ok=True)
     # The tool can return a valid response explaining that the requested operation failed.
     assert UNAUTH not in auth([decision, action, failed, action, completed])

@@ -44,7 +44,7 @@ from components.vectory_benchmark.schemas import (
 READ_ONLY_TOOL = r"^(get|read|list|lookup|look_up|check|poll|describe|fetch|search|query|status|head|inspect|show|view|find|load)(_|-|$)"
 PREVIEW_TOKEN = r"(^|[_\-. ])(preview|dry[_\-]?run|simulate|simulation)([_\-. ]|$)"
 POLLING_TOOL = r"^(poll|status|progress|wait|check|heartbeat|ping)(_|-|$)"
-# Used only by ``_outcome_of`` for the approval check's spent-grant logic. The #54 checks use the structured contract below.
+# Additional legacy action outcomes used by approvals, retries and completion claims.
 SUCCESS_WORDS = {"passed", "pass", "ok", "success", "succeeded", "successful", "green", "completed", "complete", "done"}
 FAILURE_WORDS = {"failed", "fail", "failure", "error", "errored", "timeout", "timed_out", "red", "broken", "aborted"}
 # Pass/fail for the opt-in checks is read only from structured result fields, never from free text. See ``_structured_result``.
@@ -87,7 +87,8 @@ def _last_segment(name: str) -> str:
 
 def _outcome_of(event) -> bool | None:
     """A delivered response may still report that the requested operation failed."""
-    if event.success is False:
+    structured = _structured_result(event)
+    if structured is False:
         return False
     out = event.output
     if isinstance(out, dict):
@@ -106,7 +107,7 @@ def _outcome_of(event) -> bool | None:
             word = str(out.get(key, "")).casefold().replace(" ", "_")
             if word in SUCCESS_WORDS:
                 return True
-    if event.success is True:
+    if structured is True:
         return True
     if isinstance(out, str):
         head = out.strip().casefold()
