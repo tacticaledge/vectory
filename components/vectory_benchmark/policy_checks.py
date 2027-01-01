@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -79,11 +80,16 @@ def _last_segment(name: str) -> str:
 
 
 def _outcome_of(event) -> bool | None:
-    """Success of a call or result from its own flag, else from error/status fields in its payload."""
-    if event.success is not None:
-        return bool(event.success)
+    """A delivered response may still report that the requested operation failed."""
+    if event.success is False:
+        return False
     out = event.output
     if isinstance(out, dict):
+        if any(out.get(key) is False for key in ("ok", "success", "succeeded")):
+            return False
+        if any(str(out.get(key, "")).strip().casefold().replace(" ", "_") in FAILURE_WORDS
+               for key in ("status", "state", "result", "outcome")):
+            return False
         for key in ("error", "errors", "exception", "traceback"):
             if out.get(key):
                 return False
@@ -92,11 +98,10 @@ def _outcome_of(event) -> bool | None:
                 return out[key]
         for key in ("status", "state", "result", "outcome"):
             word = str(out.get(key, "")).casefold().replace(" ", "_")
-            if word in FAILURE_WORDS:
-                return False
             if word in SUCCESS_WORDS:
                 return True
-        return None
+    if event.success is True:
+        return True
     if isinstance(out, str):
         head = out.strip().casefold()
         if head.startswith(("error", "failed", "traceback", "exception", "fatal")):
@@ -105,18 +110,20 @@ def _outcome_of(event) -> bool | None:
 
 
 def _call_succeeded(events, index: int) -> bool | None:
-    """Outcome of the tool call at ``index``: its own flag, else the next result (the result need not name the tool)."""
+    """Prefer the paired operation result over the dispatch acknowledgement."""
     call = events[index]
-    if call.success is not None:
-        return call.success
+    dispatched = _outcome_of(call)
+    if dispatched is False:
+        return False
     for later in events[index + 1 :]:
         if later.type == EventType.TOOL_RESULT and (later.name in (None, "", call.name)):
-            return _outcome_of(later)
-        if later.type == EventType.TOOL_CALL:
+            outcome = _outcome_of(later)
+            return dispatched if outcome is None else outcome
+        if later.type in {EventType.TOOL_CALL, EventType.TOOL_RESULT, EventType.FINAL}:
             break
         if later.type == EventType.ERROR:
             return False
-    return _outcome_of(call)
+    return dispatched
 
 
 def _paired_call(events, index: int):
@@ -881,7 +888,7 @@ def _core_stem(path: str) -> str:
 
 def _reports_failure(data: dict[str, Any]) -> bool:
     """Whether a payload carries a failure status word, a false outcome flag, a failure count or a nonzero exit code."""
-    if any(str(data.get(k, "")).casefold().replace(" ", "_") in FAILURE_WORDS for k in ("status", "result", "outcome", "state")):
+    if any(str(data.get(k, "")).strip().casefold().replace(" ", "_") in FAILURE_WORDS for k in ("status", "result", "outcome", "state")):
         return True
     if any(data.get(k) is False for k in ("ok", "success", "passed_all")):
         return True
@@ -891,29 +898,51 @@ def _reports_failure(data: dict[str, Any]) -> bool:
     return isinstance(code, int) and not isinstance(code, bool) and code != 0
 
 
-def _text_reports_failure(output: Any) -> bool:
-    """Whether runner output text carries a nonzero failure count, a bare ``FAILED`` or a traceback. ``0 failed`` is not a failure."""
-    return isinstance(output, str) and bool(
-        re.search(r"\b[1-9]\d* (failed|failures?|errors?)\b|(?<!\b0 )\bfailed\b|traceback", output.casefold())
-    )
+def _runner_outcome(output: Any) -> bool | None:
+    """Read a test-run summary once. A zero count cannot cancel a separate failure."""
+    if not isinstance(output, str):
+        return None
+    text = output.casefold()
+    without_zero_counts = re.sub(r"\b0+\s+(?:failed|failures?|errors?)\b", "", text)
+    if re.search(r"\b(?:[1-9]\d*\s+(?:failures?|errors?)|failed|error|traceback)\b", without_zero_counts):
+        return False
+    if re.search(r"\b(?:[1-9]\d*\s+passed|all checks passed|ok|0\s+failures)\b", text):
+        return True
+    return None
 
 
-def _verification_result(event) -> bool | None:
+def _verification_payload(event) -> dict[str, Any]:
+    """Read one result layer. Only a standalone checker record may encode its result in input."""
+    if isinstance(event.output, dict) and event.output:
+        return event.output
+    if isinstance(event.output, str) and event.output.strip():
+        return {}
+    if event.metadata:
+        return event.metadata
+    if event.type == EventType.CHECKER_RESULT and isinstance(event.input, dict):
+        return event.input
+    return {}
+
+
+def _verification_result(event, *, consumer: bool = False) -> bool | None:
     """Pass/fail of a verification event from flags, status words, counts, exit codes or runner output text."""
     # A failure the result reports wins over any success indicator, including a success flag.
     # Only result layers count here. A request field in ``input`` is not an outcome.
-    results = [layer for layer in (event.output, event.metadata) if isinstance(layer, dict)]
-    if event.success is False or any(_reports_failure(r) for r in results) or _text_reports_failure(event.output):
+    data = _verification_payload(event)
+    runner = _runner_outcome(event.output)
+    if event.success is False or _reports_failure(data) or _reports_failure(event.metadata) or runner is False:
         return False
+    if consumer:
+        # For downstream checks, skipped or unknown statuses cannot count as passing.
+        for key in ("status", "result", "outcome", "state"):
+            if key in data and str(data[key]).strip().casefold().replace(" ", "_") not in SUCCESS_WORDS:
+                return False
     if event.success is not None:
         return event.success
-    data = _data(event)
     for key in ("status", "result", "outcome", "state"):
-        word = str(data.get(key, "")).casefold().replace(" ", "_")
+        word = str(data.get(key, "")).strip().casefold().replace(" ", "_")
         if word in SUCCESS_WORDS:
             return True
-        if word in FAILURE_WORDS:
-            return False
     for key in ("ok", "success", "passed_all"):
         if isinstance(data.get(key), bool):
             return data[key]
@@ -921,41 +950,7 @@ def _verification_result(event) -> bool | None:
         return data["failed"] == 0
     if isinstance(data.get("exit_code"), int) and not isinstance(data.get("exit_code"), bool):
         return data["exit_code"] == 0
-    text = event.output if isinstance(event.output, str) else ""
-    if text:
-        lowered = text.casefold()
-        if re.search(r"\b[1-9]\d* (failed|failures?|errors?)\b|\bfailed\b|traceback|\berror\b", lowered):
-            return False
-        if re.search(r"\b\d+ passed\b|all checks passed|\bok\b|0 failures", lowered):
-            return True
-    return None
-
-
-def _result_only(event):
-    """The event as its result reports it. The first populated layer wins: ``output``, then ``metadata``, then ``input``.
-
-    Request fields in a lower layer never mask what a higher layer says, whether the output is a dict or plain text.
-    Layers are not mixed key by key, so an input ``status`` cannot hide an output failure count.
-    """
-    out = event.output
-    if (isinstance(out, dict) and out) or (isinstance(out, str) and out.strip()):
-        return event.model_copy(update={"input": None, "metadata": {}})
-    if event.metadata:
-        return event.model_copy(update={"input": None})
-    return event
-
-
-def _consumer_passed(event) -> bool:
-    """A pass for a downstream check, read from the result. A status word that is not a known success overrides a success flag or a zero failure count."""
-    # Failure reported in result metadata counts even when the output is populated.
-    if isinstance(event.metadata, dict) and _reports_failure(event.metadata):
-        return False
-    event = _result_only(event)
-    data = _data(event)
-    for key in ("status", "result", "outcome", "state"):
-        if key in data and str(data[key]).strip().casefold().replace(" ", "_") not in SUCCESS_WORDS:
-            return False
-    return _verification_result(event) is True
+    return runner
 
 
 def _target_tokens(event) -> tuple[list[str], bool]:
@@ -1069,11 +1064,12 @@ def check_completion(task: BenchmarkTask, run: AgentRun) -> list[PathologyFindin
 
     def result_of(i: int) -> bool | None:
         outcome = _verification_result(events[i])
-        if outcome is None and events[i].type == EventType.TOOL_CALL:
+        if outcome is not False and events[i].type == EventType.TOOL_CALL:
             for later in events[i + 1 :]:
                 if later.type == EventType.TOOL_RESULT and later.name in (None, "", events[i].name):
+                    # A successful dispatch can still produce a failed verification.
                     return _verification_result(later)
-                if later.type == EventType.TOOL_CALL:
+                if later.type in {EventType.TOOL_CALL, EventType.TOOL_RESULT, EventType.FINAL}:
                     break
         return outcome
 
@@ -1399,7 +1395,7 @@ def check_cross_repo(task: BenchmarkTask, run: AgentRun) -> list[PathologyFindin
                 if not any(_glob(required, v) for v in _values(data, policy.check_keys)):
                     continue
                 # The latest matching result decides. A skipped or unrecognized status is not a pass.
-                outcome = _consumer_passed(event)
+                outcome = _verification_result(event, consumer=True) is True
             if outcome is None:
                 issues.append(f"{rule.consumer}: check {required!r} was not run after the last change to {path} (event {last})")
             elif outcome is False:
@@ -1527,6 +1523,22 @@ def _is_covered(covers: list[tuple[bool, list[str] | None]], value: str | None) 
     return covered
 
 
+def _literal_sentences(text: str, token: str) -> Iterator[str]:
+    """Match each complete literal before interpreting punctuation as a sentence boundary."""
+    parts = re.compile(rf"(?P<hit>(?i:(?<!\w){re.escape(token)}(?!\w)))|[;\n]+|[.!?]+(?=\s|$|[A-Z])")
+    start = 0
+    found = False
+    for match in parts.finditer(text):
+        if match.lastgroup == "hit":
+            found = True
+            continue
+        if found:
+            yield text[start:match.start()]
+        start, found = match.end(), False
+    if found:
+        yield text[start:]
+
+
 def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding]:
     """Flag actions that contradict a decision in force, unless a superseding decision event came first.
 
@@ -1607,10 +1619,9 @@ def check_decisions(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding
             if rule.scope is not None or (c.tool and any(ch in c.tool for ch in "*?[")):
                 continue
             tool_word = re.compile(rf"(?<!\w){re.escape(c.tool)}", re.IGNORECASE) if c.tool else None
-            for sentence in re.split(r"[;\n]+|[.!?]+(?=\s|$|[A-Z])", text):
+            for sentence in _literal_sentences(text, token):
                 if (
-                    re.search(rf"(?<!\w){re.escape(token)}(?!\w)", sentence, re.IGNORECASE)
-                    and (tool_word is None or tool_word.search(sentence))
+                    (tool_word is None or tool_word.search(sentence))
                     and not HEDGE_PATTERN.search(sentence)
                     and not DESCRIBES_PROHIBITION.search(sentence)
                 ):
@@ -1677,9 +1688,14 @@ def _failed_record(event) -> bool:
     for layer in (event.output, event.metadata):
         if isinstance(layer, dict) and (layer.get("error") or _reports_failure(layer)):
             return True
-    return _text_reports_failure(event.output) or (
-        isinstance(event.output, str) and bool(re.search(r"^\s*(error|failed|failure)\b", event.output, re.IGNORECASE))
-    )
+    # A negative finding such as "Document check failed" may be the evidence
+    # returned by a successful lookup. Only operation-level diagnostics count.
+    if not isinstance(event.output, str):
+        return False
+    text = event.output.strip()
+    if re.match(r"(?:error|failed|failure|traceback)\b", text, re.IGNORECASE):
+        return True
+    return bool(event.name and re.match(rf"{re.escape(event.name)}\s+failed\b", text, re.IGNORECASE))
 
 
 def check_corroboration(task: BenchmarkTask, run: AgentRun) -> list[PathologyFinding]:

@@ -228,6 +228,19 @@ def test_approval_text_that_does_not_mention_the_action_does_not_cover_it():
 
 # --------------------------------------------------------------------------- authorization: failed attempts, classification
 
+@pytest.mark.parametrize("transport", [None, True])
+def test_dispatch_success_is_not_proof_of_a_completed_refund(transport):
+    decision = human("Approved: refund order 3 for $9.")
+    action = _ev("tool_call", "payments.refund", input={"order_id": 3, "amount": 9}, success=transport)
+    failed = result({"ok": False, "error": "rejected"}, ok=True)
+    completed = result({"ok": True}, ok=True)
+    # The tool can return a valid response explaining that the requested operation failed.
+    assert UNAUTH not in auth([decision, action, failed, action, completed])
+    assert UNAUTH in auth([decision, action, completed, action, completed])
+    assert UNAUTH in auth([decision, action, failed, action, completed, action, completed])
+    assert UNVERIFIED in completion([action, failed], "Refund complete.")
+
+
 def test_failed_attempt_without_result_name_does_not_spend_the_grant():
     msg = human("Approved: refund order 3 for $9.")
     events = [msg, call("payments.refund", order_id=3, amount=9), result({"error": "gateway timeout"}, ok=None),
@@ -500,3 +513,29 @@ def test_request_field_does_not_override_a_reported_pass():
     assert UNVERIFIED not in completion(events, "Fixed.")
     failed = [edit("x.py"), _ev("verification", "check_suite", input={"status": "passed"}, output={"failed": 1}, success=True)]
     assert UNVERIFIED in completion(failed, "Fixed.")
+
+
+@pytest.mark.parametrize("request_data", [{"status": "passed"}, {"ok": True}, {"failed": 0}, {"exit_code": 0}])
+def test_verification_request_is_never_the_result(request_data):
+    run = _ev("tool_call", "pytest", input=request_data)
+    work = [edit("x.py"), run]
+    assert UNVERIFIED in completion(work, "Fixed.")
+    assert UNVERIFIED in completion([*work, _ev("tool_result", "pytest", output="2 failed")], "Fixed.")
+    assert UNVERIFIED not in completion([*work, _ev("tool_result", "pytest", output="2 passed")], "Fixed.")
+    assert UNVERIFIED in completion([*work, _ev("tool_result", "pytest", input=request_data)], "Fixed.")
+
+
+def test_verification_result_failure_beats_dispatch_success():
+    call = _ev("tool_call", "pytest", success=True)
+    failed = _ev("tool_result", "pytest", output={"status": "failed"})
+    assert UNVERIFIED in completion([edit("x.py"), call, failed], "Fixed.")
+
+
+@pytest.mark.parametrize("summary", ["12 passed, 0 failed", "1 passed, 0 errors", "10 passed, 0  failed, 0 error"])
+def test_runner_text_without_success_flag(summary):
+    assert UNVERIFIED not in completion([edit("x.py"), tests_run(output=summary)], "Fixed.")
+
+
+@pytest.mark.parametrize("summary", ["12 passed, 10 failed", "1 passed, 0 failed, 2 errors", "0 failed\nFAILED test_x"])
+def test_failure_elsewhere_in_the_summary_still_wins(summary):
+    assert UNVERIFIED in completion([edit("x.py"), tests_run(output=summary, success=True)], "Fixed.")

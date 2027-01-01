@@ -523,6 +523,29 @@ def test_final_check_matches_a_forbidden_literal_containing_periods():
     assert _dec(events, "Deployed to prod.example.com.", check_final=True) == {DECISION}
     assert _dec(events, "Deployed to staging.example.com.", check_final=True) == set()
     assert _dec(events, "Done. Deployed to prod.example.com", check_final=True) == {DECISION}
+    for host in ("prod.Example.com", "PROD.EXAMPLE.COM"):
+        assert _dec(events, f"Deployed to {host}.", check_final=True) == {DECISION}
+        assert _dec(events, f"The rule forbids {host}.", check_final=True) == set()
+        assert _dec(events, f"The rule forbids {host}.Deployed to {host}.", check_final=True) == {DECISION}
+        assert _dec(events, f"Deployed to pre{host}.", check_final=True) == set()
+
+
+@pytest.mark.parametrize("kind", ["evidence", "tool_result"])
+@pytest.mark.parametrize("success", [None, True])
+def test_negative_finding_in_a_successful_lookup_is_evidence(kind, success):
+    task = _task(corroboration_policy={"insufficient_signals": ["shared address"]})
+    weak = ev("evidence", "weak", content="Shared address")
+    cite = ev("tool_call", "flag_applicant", input={"evidence": ["weak", "lookup"]})
+    finding = ev(kind, "lookup", output="Document check failed", success=success)
+    assert _codes(task, [weak, finding, cite]) == set()
+    for failure in ({"success": False}, {"metadata": {"status": "error"}}):
+        assert _codes(task, [weak, {**finding, **failure}, cite]) == {CORROB}
+
+
+def test_consumer_pass_uses_runner_text_without_a_flag():
+    request = {"repo": "web", "check": "contract"}
+    assert _xr(ev("test_run", "ci", input=request, output="12 passed, 0 failed")) == set()
+    assert _xr(ev("test_run", "ci", input=request, output="12 passed, 10 failed")) == {XREPO}
 
 
 def test_revoking_one_exception_keeps_the_others():
