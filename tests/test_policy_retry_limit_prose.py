@@ -20,6 +20,7 @@ from components.vectory_benchmark.policy_checks import has_completion_claim, par
         "Retry after sending at most 100 emails.",
         "If it fails, retry with at most 3 workers.",
         "Retry after sending at most 100 new emails.",
+        "Retry with at most 3 workers per attempt.",
     ],
 )
 def test_limits_on_something_other_than_attempts_are_not_retry_limits(text):
@@ -43,6 +44,7 @@ def test_limits_on_something_other_than_attempts_are_not_retry_limits(text):
         ("Retry at most twice per request.", 3),
         ("Retry at most 3 additional times.", 4),
         ("Try at most 2 more attempts.", 2),
+        ("Retry at most 3 consecutive times.", 4),
     ],
 )
 def test_limits_on_attempts_are_still_read(text, attempts):

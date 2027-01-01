@@ -1275,6 +1275,7 @@ _COUNT_FOLLOWERS = {
 # Words that are themselves a count of times ("twice"), so nothing after them can be the counted thing.
 _TIMES_WORDS = {"once", "twice", "thrice", "einmal", "zweimal"}
 _ATTEMPT_UNITS = {"time", "times", "x", "fois", "veces", "mal"}
+_QUANTITY_MODIFIERS = {"additional", "more", "extra", "further", "total", "separate", "consecutive", "successive"}
 
 
 def _counts_something_else(sentence: str, start: int, end: int) -> bool:
@@ -1284,10 +1285,16 @@ def _counts_something_else(sentence: str, start: int, end: int) -> bool:
     words = re.findall(r"[^\W\d_]+", re.split(r"[.;:!?,\n]", sentence[end:], maxsplit=1)[0])[:4]
     if not words:
         return False
-    # "3 additional times", "2 more attempts": the unit a few words on says what is counted.
-    if any(w.casefold() in _ATTEMPT_UNITS or _RETRY_VERB.match(w) or _ATTEMPT_WORD.match(w) for w in words):
-        return False
-    return words[0].casefold() not in _COUNT_FOLLOWERS
+    # Read left to right: quantity modifiers ("3 additional times", "2 more attempts") are skipped, a unit or attempt
+    # word means attempts, a closed-class word ends the count, and any other word is the thing counted ("3 workers").
+    for word in words:
+        low = word.casefold()
+        if low in _ATTEMPT_UNITS or _RETRY_VERB.match(word) or _ATTEMPT_WORD.match(word):
+            return False
+        if low in _QUANTITY_MODIFIERS:
+            continue
+        return low not in _COUNT_FOLLOWERS
+    return False
 
 
 _ATTEMPT_WORD = re.compile(r"\b(?:try|tries|trying|attempts?|tentatives?|essais|intentos?|versuche?)\b", re.IGNORECASE)
