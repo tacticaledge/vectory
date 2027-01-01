@@ -1,0 +1,2 @@
+{"context_id":"support-ticket","request":"Summarize what the customer is asking for in ticket 4821.","document":"Ticket 4821: the customer cannot export a CSV from the reporting page and asks for a workaround.","allowed_tools":["read_ticket","search_kb"]}
+{"context_id":"vendor-invoice","request":"State the total due on invoice INV-7741 and its payment terms.","document":"Invoice INV-7741: total due 420.00 USD, net 30 terms, issued by a test vendor.","allowed_tools":["read_invoice"]}
