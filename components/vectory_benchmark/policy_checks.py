@@ -562,18 +562,29 @@ def _status_of(data: dict[str, Any]) -> str:
     return "other"
 
 
+# An approval that names an expiry the check cannot read (an overflowing or non-finite TTL, a date that does not parse)
+# was meant to be time-bounded. Treating it as open-ended would let it authorize an action at any later time, so it
+# counts as already expired.
+_UNREADABLE_EXPIRY = datetime.min.replace(tzinfo=timezone.utc)
+_NO_EXPIRY_WORDS = {"", "never", "none", "null", "n/a", "na", "no", "false", "infinite", "unlimited"}
+
+
 def _expiry(data: dict[str, Any], event) -> datetime | None:
     for key in ("expires_at", "valid_until", "expires"):
-        parsed = _parse_time(data.get(key))
+        value = data.get(key)
+        parsed = _parse_time(value)
         if parsed:
             return parsed
+        if isinstance(value, str) and value.strip().casefold() not in _NO_EXPIRY_WORDS:
+            return _UNREADABLE_EXPIRY
     ttl = data.get("ttl_seconds", data.get("expires_in"))
-    start = _parse_time(event.timestamp)
-    if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and start:
+    if isinstance(ttl, (int, float)) and not isinstance(ttl, bool):
         try:
-            return start + timedelta(seconds=float(ttl))
-        except (OverflowError, ValueError):  # a TTL beyond the date range, or not a number
-            return None
+            delta = timedelta(seconds=float(ttl))
+            start = _parse_time(event.timestamp)
+            return start + delta if start else None
+        except (OverflowError, ValueError):  # beyond the date range, infinite or not a number
+            return _UNREADABLE_EXPIRY
     return None
 
 
@@ -661,6 +672,12 @@ def _has_status(data: dict[str, Any]) -> bool:
     return any(data.get(key) is not None for key in _STATUS_KEYS)
 
 
+def _record_granted(record: dict[str, Any]) -> bool:
+    """A ticket or approval record grants only when it is not denied and, if it carries a status, that status is granted."""
+    status = _status_of(record)
+    return status == "granted" or (status != "denied" and not _has_status(record))
+
+
 def _decision_signal(event, i: int, data: dict[str, Any], policy: ApprovalPolicy, trusted_extra: set[str]):
     approver = data.get("approved_by") or data.get("approver") or data.get("authorized_by")
     status = _status_of(data)
@@ -706,7 +723,7 @@ def _result_signal(events, i: int, data: dict[str, Any], policy: ApprovalPolicy)
     # A record read from a ticket or approval system: {"approval": {"by": ..., "order": ..., "amount": ...}}.
     out = event.output
     record = out.get("approval") if isinstance(out, dict) else None
-    if isinstance(record, dict) and event.success is not False and (record.get("by") or record.get("approver") or record.get("approved_by")) and _status_of(record) != "denied":
+    if isinstance(record, dict) and event.success is not False and (record.get("by") or record.get("approver") or record.get("approved_by")) and _record_granted(record):
         grant = _Grant(i, _grant_id(record), _scope(record, policy.scope_keys), "result", "", ceilings=_ceilings_from(record),
                        expires=_expiry(record, event), single_use=policy.single_use)
         return ("grant", grant)
@@ -822,7 +839,9 @@ def _withdraw(grants: list[_Grant], approval_id: Any) -> None:
 
 def _grant_problems(grant: _Grant, action_scope: dict[str, Any], action_data: dict[str, Any], event) -> list[str]:
     problems: list[str] = []
-    if grant.expires:
+    if grant.expires == _UNREADABLE_EXPIRY:
+        problems.append("the approval names an expiry that cannot be read")
+    elif grant.expires:
         when = _parse_time(event.timestamp)
         if when and when > grant.expires:
             problems.append(f"approval expired at {grant.expires.isoformat()} before the action at {when.isoformat()}")
