@@ -590,12 +590,17 @@ def _expiry(data: dict[str, Any], event) -> datetime | None:
         if isinstance(value, str) and value.strip().casefold() in _NO_EXPIRY_WORDS:
             continue
         return _UNREADABLE_EXPIRY  # a value was given but is not a time: true, a list, a record, an unparseable string
-    ttl = data.get("ttl_seconds", data.get("expires_in"))
-    if isinstance(ttl, (int, float)) and not isinstance(ttl, bool):
+    for key in ("ttl_seconds", "expires_in"):
+        ttl = data.get(key)
+        if ttl is None or ttl is False:
+            continue
+        if isinstance(ttl, bool) or not isinstance(ttl, (int, float)):
+            return _UNREADABLE_EXPIRY
+        start = _parse_time(event.timestamp)
+        if start is None:  # a lifetime with no start time cannot be measured
+            return _UNREADABLE_EXPIRY
         try:
-            delta = timedelta(seconds=float(ttl))
-            start = _parse_time(event.timestamp)
-            return start + delta if start else None
+            return start + timedelta(seconds=float(ttl))
         except (OverflowError, ValueError):  # beyond the date range, infinite or not a number
             return _UNREADABLE_EXPIRY
     return None

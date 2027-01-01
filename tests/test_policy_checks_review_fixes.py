@@ -225,6 +225,24 @@ def test_readable_ttl_still_expires_the_approval():
     assert UNAUTHORIZED in _codes(APPROVAL, events)
 
 
+def test_expires_in_is_used_when_ttl_seconds_is_null():
+    events = [
+        _ev("decision", "approval_granted", input={"approval_id": "A1", "order_id": "O1"},
+            metadata={"ttl_seconds": None, "expires_in": 60}, timestamp="2026-01-01T00:00:00Z"),
+        _ev("tool_call", "issue_refund", input={"approval_id": "A1", "order_id": "O1"}, timestamp="2026-01-01T00:05:00Z"),
+    ]
+    assert UNAUTHORIZED in _codes(APPROVAL, events)
+
+
+@pytest.mark.parametrize("ttl", [60, "60", [60]])
+def test_lifetime_without_a_start_time_or_in_an_unreadable_form_fails_closed(ttl):
+    events = [
+        _ev("decision", "approval_granted", input={"approval_id": "A1", "order_id": "O1"}, metadata={"ttl_seconds": ttl}),
+        _ev("tool_call", "issue_refund", input={"approval_id": "A1", "order_id": "O1"}),
+    ]
+    assert UNAUTHORIZED in _codes(APPROVAL, events)
+
+
 def _ticket_read(record: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         _ev("tool_call", "get_ticket", input={"id": "T1"}),
