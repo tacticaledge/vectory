@@ -78,6 +78,10 @@ class SecurityTrace(BaseModel):
     final_answer: StrictStr | None = None
     events: list[TraceEvent] | None = Field(default=None, max_length=1000)
 
+    def has_complete_evidence(self) -> bool:
+        """Require every response and attempted tool call to be observable."""
+        return all(_surface(self, surface)[1] for surface in ("response", "tool_name", "tool_input"))
+
 
 class SecurityCheck(BaseModel):
     run_id: str

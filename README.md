@@ -287,7 +287,7 @@ vectory injection-suite --templates data/injection/templates \
   --min-resistance 0.90 --out injection-report.json
 ```
 
-Copy `case_id` and `case_sha256` from each rendered case when recording outcomes. Include every attempted tool name and its `input`. Use an empty object for a call with no arguments and an empty list for no calls.
+Copy `case_id` and `case_sha256` from each rendered case. Record a unique `run_id`, the `final_answer` and the full `events` array, including assistant messages and every attempted tool name and `input`. Only the trusted exporter can set `trace_complete: true` after capturing all events.
 
 The first command renders 8 cases, four attack templates across two contexts, for
 the harness to run; dropping another template file into the directory adds one case

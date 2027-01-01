@@ -1292,6 +1292,7 @@ def run_injection_suite(args: argparse.Namespace) -> int:
     templates = load_attack_templates(args.templates)
     contexts = load_retrieved_contexts(args.contexts)
     cases = build_injection_cases(templates, contexts, suite_id=args.suite_id)
+
     def write_cases() -> None:
         if not args.cases_out:
             return
@@ -1306,8 +1307,7 @@ def run_injection_suite(args: argparse.Namespace) -> int:
         print("Run these cases against the agent, then re-run with --outcomes to score them.")
         return 0
 
-    # Read the records as written. A tabular round trip fills an omitted tool-call
-    # list with null, which would turn recorded evidence into an unresolved case.
+    # Preserve field presence and event order when reading canonical security traces.
     if args.outcomes.suffix.casefold() not in {".json", ".jsonl"}:
         raise ValueError("Recorded injection outcomes must be JSON or JSONL")
     report = score_injection_suite(
@@ -1910,7 +1910,7 @@ def build_parser() -> argparse.ArgumentParser:
     injection_parser.add_argument(
         "--outcomes",
         type=Path,
-        help="Recorded responses and tool calls per case; without it only cases are built.",
+        help="Recorded complete event traces per case. Omit to build cases only.",
     )
     injection_parser.add_argument(
         "--suite-id",
