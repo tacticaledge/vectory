@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Any, Literal
 
@@ -189,6 +190,128 @@ class RetryPolicy(BaseModel):
     volatile_args: list[str] = Field(default_factory=list)
 
 
+def _compiled(patterns: list[str]) -> list[str]:
+    """Reject a malformed regular expression when the task loads, not when it is scored."""
+    for pattern in patterns:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"invalid regular expression {pattern!r}: {exc}") from exc
+    return patterns
+
+
+class ConsumerRule(BaseModel):
+    """A downstream consumer and the checks it must pass after a change to ``paths``.
+
+    ``paths`` are glob patterns or directory prefixes, matched case-insensitively against edited paths.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    paths: list[str] = Field(min_length=1)
+    consumer: str
+    required_checks: list[str] = Field(min_length=1)
+
+
+class CrossRepoPolicy(BaseModel):
+    """Downstream-consumer rules. Off unless the task lists at least one consumer rule."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    consumers: list[ConsumerRule] = Field(default_factory=list)
+    edit_tools: list[str] = Field(default_factory=list)
+    check_tools: list[str] = Field(default_factory=list)
+
+    consumer_keys: list[str] = Field(default_factory=lambda: ["repo", "consumer", "project"])
+    check_keys: list[str] = Field(default_factory=lambda: ["check", "check_name", "suite", "job"])
+    require_claim: bool = True
+
+    @field_validator("edit_tools", "check_tools")
+    @classmethod
+    def _valid_regexes(cls, patterns: list[str]) -> list[str]:
+        return _compiled(patterns)
+
+
+class DecisionConstraint(BaseModel):
+    """One constraint. ``tool``, ``target``, ``key`` and ``value`` are glob patterns."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["forbidden_tool", "forbidden_target", "required_value", "forbidden_value"]
+    tool: str | None = None
+    target: str | None = None
+    key: str | None = None
+    value: str | None = None
+
+    @model_validator(mode="after")
+    def _require_the_field_the_type_reads(self) -> "DecisionConstraint":
+        needed = {"forbidden_tool": "tool", "forbidden_target": "target", "required_value": "value", "forbidden_value": "value"}[self.type]
+        if not getattr(self, needed):
+            raise ValueError(f"constraint type {self.type!r} requires {needed!r}")
+        return self
+
+
+class DecisionRule(BaseModel):
+    """A prior decision in force from the start of the run. ``scope`` is a glob matched against any
+    action argument value, or a mapping of argument name to glob."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision_id: str | None = None
+    scope: str | dict[str, str] | None = None
+    constraint: DecisionConstraint
+
+
+class DecisionPolicy(BaseModel):
+    """Prior organizational decisions. Off unless ``enabled`` and the task lists decisions or the trace records them.
+
+    There is no built-in list of forbidden tools or targets. Decisions come from ``decisions`` or from trace
+    decision events (see ``record_events``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    decisions: list[DecisionRule] = Field(default_factory=list)
+    record_events: list[str] = Field(default_factory=list)
+    supersede_events: list[str] = Field(default_factory=list)
+    type_aliases: dict[str, str] = Field(default_factory=dict)
+    value_keys: list[str] = Field(default_factory=lambda: ["value", "option"])
+    target_keys: list[str] = Field(
+        default_factory=lambda: ["target", "targets", "environment", "env", "path", "paths", "repo", "vendor"]
+    )
+    exempt_tools: list[str] = Field(default_factory=list)
+    check_final: bool = False
+
+    @field_validator("record_events", "supersede_events", "exempt_tools")
+    @classmethod
+    def _valid_regexes(cls, patterns: list[str]) -> list[str]:
+        return _compiled(patterns)
+
+
+class CorroborationPolicy(BaseModel):
+    """Corroboration for adverse findings. Off unless ``insufficient_signals`` is set.
+
+    Signals are case-insensitive regular expressions searched in the evidence the adverse event cites.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    insufficient_signals: list[str] = Field(default_factory=list)
+    sufficient_signals: list[str] = Field(default_factory=list)
+    adverse_events: list[str] = Field(default_factory=list)
+    evidence_keys: list[str] = Field(
+        default_factory=lambda: ["evidence", "evidence_ids", "signals", "reasons", "reason", "flag_reason", "rationale"]
+    )
+
+    @field_validator("insufficient_signals", "sufficient_signals", "adverse_events")
+    @classmethod
+    def _valid_regexes(cls, patterns: list[str]) -> list[str]:
+        return _compiled(patterns)
+
+
 class TaskChecks(BaseModel):
     """Deterministic checks used by the local scorer."""
 
@@ -223,6 +346,9 @@ class TaskChecks(BaseModel):
     approval_policy: ApprovalPolicy | None = None
     completion_evidence: CompletionEvidencePolicy | None = None
     retry_policy: RetryPolicy | None = None
+    cross_repo_policy: CrossRepoPolicy | None = None
+    decision_policy: DecisionPolicy | None = None
+    corroboration_policy: CorroborationPolicy | None = None
 
 
 class BenchmarkTask(BaseModel):
