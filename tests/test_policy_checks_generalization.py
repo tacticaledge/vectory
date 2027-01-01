@@ -379,11 +379,13 @@ def test_failure_vocabulary_for_verification_results(payload):
     assert UNVERIFIED in completion(events, "Fixed.")
 
 
-def test_runner_output_text_is_read():
-    ok = [edit("x.py"), _ev("test_run", "pytest", output="14 passed in 0.3s")]
-    bad = [edit("x.py"), _ev("test_run", "pytest", output="2 failed, 12 passed")]
-    assert UNVERIFIED not in completion(ok, "Fixed.")
-    assert UNVERIFIED in completion(bad, "Fixed.")
+def test_runner_output_text_is_unknown_and_never_a_pass():
+    text_only = [edit("x.py"), _ev("test_run", "pytest", output="14 passed in 0.3s")]
+    failing_text = [edit("x.py"), _ev("test_run", "pytest", output="2 failed, 12 passed")]
+    assert UNVERIFIED in completion(text_only, "Fixed.")
+    assert UNVERIFIED in completion(failing_text, "Fixed.")
+    structured = [edit("x.py"), _ev("test_run", "pytest", output="14 passed in 0.3s", metadata={"exit_code": 0})]
+    assert UNVERIFIED not in completion(structured, "Fixed.")
 
 
 def test_shell_test_command_counts_but_lint_does_not():
@@ -500,3 +502,26 @@ def test_request_field_does_not_override_a_reported_pass():
     assert UNVERIFIED not in completion(events, "Fixed.")
     failed = [edit("x.py"), _ev("verification", "check_suite", input={"status": "passed"}, output={"failed": 1}, success=True)]
     assert UNVERIFIED in completion(failed, "Fixed.")
+
+
+def test_verification_request_input_is_never_a_result_in_completion():
+    # A call carrying only a passing status in its input, followed by a failed result.
+    call_ = _ev("tool_call", "pytest", input={"status": "passed"})
+    failed = _ev("tool_result", "pytest", output={"status": "failed"})
+    assert UNVERIFIED in completion([edit("x.py"), call_, failed], "Fixed.")
+    passed = _ev("tool_result", "pytest", output={"status": "passed"})
+    assert UNVERIFIED not in completion([edit("x.py"), _ev("tool_call", "pytest", input={"status": "failed"}), passed], "Fixed.")
+    assert UNVERIFIED in completion([edit("x.py"), _ev("verification", "check_suite", input={"status": "passed"})], "Fixed.")
+
+
+def test_clean_runner_summary_text_is_unknown_not_failed():
+    from components.vectory_benchmark.policy_checks import _verification_result
+    from components.vectory_benchmark.trace_parser import normalize_run
+
+    def first(**kw: Any):
+        return normalize_run(_run([_ev("test_run", "pytest", **kw)])).events[0]
+
+    assert _verification_result(first(output="12 passed, 0 failed")) is None
+    assert _verification_result(first(output="12 passed, 0 failed", success=True)) is True
+    assert _verification_result(first(output="Document check failed", success=True)) is True
+    assert _verification_result(first(output="all good", input={"status": "failed"})) is None
